@@ -53,6 +53,11 @@ python3 receiver_health.py /path/to/private-health.sqlite3 --failures 3 --max-pe
 
 Workerの設定確認、認証付きGASの台帳読み取り、専用Driveフォルダ内の合成マーカー書き込み・読み戻しを行う。合成マーカーは毎回同じ専用ファイルを更新し、受信履歴や判断キューに登録しない。滞留の初期値は10分、連続失敗は3回。業務受信がないことだけで障害にしない。外部の実行側はJSONの `notice` が `outage` または `recovered` のとき、LINE送受信に依存しない通知先に渡せる。常時監視の起動間隔と通知先は試験後に決める。このチェックでLINEからWorkerへの実配送は検査できない。
 
+メール通知を有効にする場合は、Worker・受信用GAS・Macから独立した実行環境で、`python3 receiver_health.py /path/to/test-health.db --email test` を定期実行する。本番は専用DBで `--email production` を指定する。初期の検証間隔は5分とし、同じDBで再実行する。SMTPのTLSポート465を使用し、実行環境の秘密領域に `RECEIVER_ALERT_HOST`、`RECEIVER_ALERT_USERNAME`、`RECEIVER_ALERT_PASSWORD`、`RECEIVER_ALERT_SENDER`、`RECEIVER_ALERT_RECIPIENT` を設定する。宛先は運用者本人。メッセージには障害・復旧の状態と連続失敗回数だけを含める。
+
+SMTPに届かなかった通知は同じMessage-IDで次回に再試行し、未送信の障害・復旧通知を発生順に処理する。SMTPの受理後に応答が途切れた場合は同じ通知が再配信されることがある。テスト側で障害を模擬し、通知が届くこと、戻して復旧通知が届くことを照合する。実行環境と通知先を設定して試験するまでは、メールの実到達は未確認。
+
+
 ## 資格情報と移行前の確認
 
 - トークン・鍵の入力や表示中は画面取得とログ出力を停止する。作業記録には設定名と設定有無だけ残す。露出した値は運用から外し、失効・再発行後に対象Botを照合してから接続を戻す。
@@ -76,6 +81,12 @@ Cloudflare Worker、本番受信GAS、Driveルート、台帳をテスト環境�
 3. 新規GASを所有者実行のウェブアプリとしてデプロイする。Workerは `edge/` のWrangler設定で `--env production` を指定し、秘密領域に `LINE_PRODUCTION_CHANNEL_SECRET`、`LINE_PRODUCTION_BOT_ID`、`GAS_WORKER_URL`、`GAS_WORKER_SECRET` を設定する。GAS URLは本番専用の `/exec`、共有鍵は本番GASと同じ値。テスト用Workerのデプロイと設定は独立している。
 4. 本番の既存Webhookを保存したまま、新しいURLを指定して [LINEのWebhook検証](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) を実行する。空イベントの検証はLINEからWorkerまでを確認する。下流は独立鍵の監視リクエストを使って、GASの台帳読み取りとDriveマーカー書き込みを別途確認する。監視は既存の受信やMacと分離し、障害・復旧の両方が独立した連絡先に届くことを確認する。
 5. テスト用LINEでテキスト、画像、Word、PDF、動画、音声、スタンプ、位置を照合する。受信ID、原文ID、保存対象の実ファイルID・MIME・サイズ、再配信時の重複排除を確認し、未対応や保存上限に達したメディアの扱いを記録する。結果と切替版をNotionの進捗に記録する。
+
+### 本番アカウントと送信枠の確認
+
+既に本番チャネルがある場合は、LINE Developersで対象Bot・Webhookの使用状況を読み取り確認する。Messaging APIが未有効の場合は、承認後に [公式手順](https://developers.line.biz/ja/docs/messaging-api/getting-started/) に沿ってLINE Official Account Managerで対象アカウントを選び、Messaging APIを有効にする。プロバイダーは後から変更できないため、既存の連携と管理権限を確認して選ぶ。旧ツールが同じチャネルを使用している場合は、Webhookの引き継ぎとトークンの扱いを確認し、長期トークンの再発行による既存トークンの失効を避ける。
+
+通数は「各送信の宛先数×送信回数」を積み上げる。仮に月20稼働日×納品3回×各1人、本人通知30通、その他30通なら、月120通。国内のコミュニケーションプランの200通を仮定すると残80通、80%の通知目安は160通。納品が各2人になる場合は月180通となる。実際の本番契約・管理画面とAPIで残枠を照合し、他ツールの配信分も見込む。送信前に予定宛先数を差し引き、上限到達・残枠確認不能は保留する。 [公式料金](https://www.lycbiz.com/jp/service/line-official-account/plan/) · [カウント方法](https://developers.line.biz/ja/tips/2026/05/28/how-to-count-messages/)
 
 ### 承認後の切替と復旧
 

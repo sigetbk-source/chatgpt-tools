@@ -7,7 +7,8 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from receiver_health import RestrictedRedirects, check_receiver, record_check
+from receiver_health import (RestrictedRedirects, check_receiver, email_settings, record_check,
+                             send_email_notice, send_pending_notices)
 
 
 SECRET = 'local-mock-key' * 3
@@ -55,6 +56,61 @@ class HealthTest(unittest.TestCase):
             states = ['worker_unavailable', 'backlog', 'storage_unavailable', 'healthy', 'healthy']
             notices = [record_check(path, status, 2)['notice'] for status in states]
             self.assertEqual(notices, [None, 'outage', None, 'recovered', None])
+
+    def test_email_outage_and_recovery_survive_delivery_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'health.db'
+            record_check(path, 'storage_unavailable', 1, queue_email=True)
+            attempted = []
+
+            def unavailable(notification):
+                attempted.append(notification)
+                raise OSError('SMTP unavailable')
+
+            with self.assertRaises(OSError):
+                send_pending_notices(path, unavailable)
+            record_check(path, 'healthy', 1, queue_email=True)
+            delivered = []
+            send_pending_notices(path, delivered.append)
+            self.assertEqual(delivered[0], attempted[0])
+            self.assertEqual([notification[1] for notification in delivered], ['outage', 'recovered'])
+            send_pending_notices(path, delivered.append)
+            self.assertEqual(len(delivered), 2)
+
+    def test_email_uses_tls_and_contains_only_health_status(self):
+        test = self
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout, context):
+                test.assertEqual((host, port), ('smtp.example.test', 465))
+                test.assertTrue(context.check_hostname)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def login(self, username, password):
+                test.assertEqual((username, password), ('monitor@example.test', 'test-only-secret'))
+
+            def send_message(self, message, from_addr, to_addrs):
+                sent.append((message, from_addr, to_addrs))
+                return {}
+
+        settings = email_settings({
+            'RECEIVER_ALERT_HOST': 'smtp.example.test', 'RECEIVER_ALERT_USERNAME': 'monitor@example.test',
+            'RECEIVER_ALERT_PASSWORD': 'test-only-secret', 'RECEIVER_ALERT_SENDER': 'monitor@example.test',
+            'RECEIVER_ALERT_RECIPIENT': 'owner@example.test',
+        })
+        send_email_notice(settings, 'テスト', ('abc123', 'outage', 'backlog', 3), smtp=FakeSMTP)
+        message, sender, recipients = sent[0]
+        self.assertEqual((sender, recipients), ('monitor@example.test', ['owner@example.test']))
+        self.assertEqual(message['Message-ID'], '<receiver-abc123@example.test>')
+        self.assertIn('障害', message['Subject'])
+        self.assertIn('backlog', message.get_content())
+        self.assertNotIn('test-only-secret', message.as_string())
 
     def test_only_google_echo_redirect_may_follow_signed_post(self):
         handler = RestrictedRedirects()
