@@ -1,5 +1,6 @@
 // Run alongside Code.gs in JavaScriptCore with mock Google and LINE services.
 const rows = [];
+let lastAppendSheet;
 let filesWritten = 0;
 let attachmentDownloads = 0;
 let responseCode = 200;
@@ -19,7 +20,8 @@ function mockFolder(path) {
   if (!folderContents.has(path)) folderContents.set(path, new Map());
   const contents = folderContents.get(path);
   return {
-    getName: () => path === 'root' ? '業務連絡管理（テスト専用）' : path.split('/').pop(),
+    getName: () => path === 'root' ? '業務連絡管理（テスト専用）' :
+      path === 'production-root' ? '業務連絡管理（本番専用）' : path.split('/').pop(),
     getSharingAccess: () => 'private',
     getFoldersByName: name => iterator(folderContents.has(path + '/' + name) ? [mockFolder(path + '/' + name)] : []),
     createFolder: name => mockFolder(path + '/' + name),
@@ -43,12 +45,13 @@ const MimeType = {PLAIN_TEXT: 'text/plain'};
 const DriveApp = {getFolderById: mockFolder, Access: {PRIVATE: 'private'}, getFileById: id =>
   [...folderContents.values()].flatMap(folder => [...folder.values()]).find(file => file.getId() === id)};
 const ContentService = {createTextOutput: value => ({setMimeType: () => JSON.parse(value)}), MimeType: {JSON: 'json'}};
+let activeProperties = config;
 const Utilities = {
   formatDate: () => '2026-11', Charset: {UTF_8: 'UTF-8'},
-  base64Encode: value => value, computeHmacSha256Signature: () => 'a'.repeat(44),
+  base64Encode: value => value, computeHmacSha256Signature: input => (input.startsWith('production.') ? 'p' : 'a').repeat(44),
   base64Decode: value => value, newBlob: value => ({getDataAsString: () => value, getBytes: () => value}),
 };
-const PropertiesService = {getScriptProperties: () => ({getProperties: () => config})};
+const PropertiesService = {getScriptProperties: () => ({getProperties: () => activeProperties})};
 const LockService = {getScriptLock: () => ({
   tryLock: () => { check(!locked, 'nested lock'); locked = true; return true; },
   releaseLock: () => { locked = false; },
@@ -71,7 +74,8 @@ const Sheets = {Spreadsheets: {Values: {
     const number = Number(range.split('!A')[1].split(':')[0]);
     return {values: [rendered(rows[number - 2])]};
   },
-  append: (body, _, range, options) => {
+  append: (body, sheetId, range, options) => {
+    lastAppendSheet = sheetId;
     check(locked && options.valueInputOption === 'RAW', 'ledger writes must use lock and RAW');
     rows.push(...body.values.map(row => row.slice()));
   },
@@ -148,7 +152,7 @@ check(!validEnvelope_({timestamp: String(Math.floor(Date.now() / 1000)), payload
 const nonce = '1'.repeat(32);
 const probe = {kind: 'receiver_health', timestamp: String(Math.floor(Date.now() / 1000)), signature: 'a'.repeat(44),
   payload: JSON.stringify({kind: 'receiver_health', nonce})};
-const healthConfig = {...config, RECEIVER_HEALTH_SECRET: 'health-key'.repeat(4)};
+const healthConfig = receiverSettings_({...config, RECEIVER_HEALTH_SECRET: 'health-key'.repeat(4)});
 check(!receiverHealth_(config, probe).ok &&
   !receiverHealth_({...healthConfig, RECEIVER_HEALTH_SECRET: config.WORKER_SECRET}, probe).ok &&
   !receiverHealth_(healthConfig, {...probe, signature: 'b'.repeat(44)}).ok, 'require independent probe authorization');
@@ -178,4 +182,38 @@ check(publishTestOcrInbox() === 1 && publishTestOcrInbox() === 1 && filesWritten
 const published = JSON.parse(DriveApp.getFolderById('root').getFilesByName(OCR_INBOX_FILE).next().getBlob().getDataAsString());
 check(published.entries[0].attachment_path.join('/') === '受信ファイル/2026-11/test-image_image' &&
   !('原文保存待ち' in published.entries[0].record), 'scoped attachment path and minimal manifest');
+const productionConfig = {
+  ENVIRONMENT: 'production', PRODUCTION_ROOT_ID: 'production-root', PRODUCTION_SHEET_ID: 'production-sheet',
+  PRODUCTION_BOT_ID: 'production-bot', WORKER_SECRET: config.WORKER_SECRET,
+  ARCHIVE_ID: 'production-archive', ATTACHMENTS_ID: 'production-attachments',
+};
+const productionEnvelope = {
+  timestamp: probe.timestamp, signature: 'p'.repeat(44), payload: JSON.stringify({
+    destination: 'production-bot',
+    events: [{...textEvent, webhookEventId: 'production-message', source: {type: 'user', userId: ownerId}}],
+  }),
+};
+const post = envelope => doPost({postData: {contents: JSON.stringify(envelope)}}).ok;
+const size = rows.length;
+check(!post(productionEnvelope), 'test receiver accepted production forwarding');
+activeProperties = productionConfig;
+check(!post(productionEnvelope), 'production receiver started before storage setup');
+productionConfig.PRODUCTION_STORAGE_BINDING = JSON.stringify(
+  ['production-root', 'production-sheet', 'production-archive', 'production-attachments']);
+activeProperties = {...productionConfig, TEST_ROOT_ID: 'root'};
+check(!post(productionEnvelope), 'production receiver accepted mixed settings');
+activeProperties = {...productionConfig, PRODUCTION_SHEET_ID: 'sheet'};
+check(!post(productionEnvelope), 'production receiver accepted reassigned sheet');
+activeProperties = productionConfig;
+check(!post({...productionEnvelope, signature: 'a'.repeat(44)}) && rows.length === size,
+  'production receiver accepted legacy test signature');
+check(post(productionEnvelope) && post(productionEnvelope) && rows.length === size + 1 &&
+  lastAppendSheet === 'production-sheet' && rows[size][COL['環境']] === 'production' && rows[size][COL['受信経路詳細']] === '公式直接',
+  'production webhook tagging and deduplication');
+try {
+  processTestInbox();
+  throw new Error('test entry point ran in production');
+} catch (error) {
+  check(error.message === 'receiver_environment_mismatch', error.message);
+}
 print('Inbox tests passed');

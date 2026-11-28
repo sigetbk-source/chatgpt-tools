@@ -5,3 +5,10 @@ workers_dev = true
 
 [observability]
 enabled = false
+
+[env.production]
+name = "business-communications-line-production"
+workers_dev = true
+
+[env.production.vars]
+RECEIVER_ENVIRONMENT = "production"

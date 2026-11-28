@@ -40,4 +40,26 @@ assert.equal(calls[1][1].body, undefined);
 assert.equal((await handle(makeRequest(raw), env, async () => Response.json({ok: false}))).status, 503);
 assert.equal((await handle(makeRequest(raw), env,
   async () => new Response(null, {status: 302, headers: {location: 'https://other.example/'}}))).status, 503);
+const {LINE_TEST_CHANNEL_SECRET: testSecret, LINE_TEST_BOT_ID: testBot, ...baseEnv} = env;
+const productionEnv = {
+  ...baseEnv,
+  RECEIVER_ENVIRONMENT: 'production',
+  LINE_PRODUCTION_CHANNEL_SECRET: 'synthetic-production-channel',
+  LINE_PRODUCTION_BOT_ID: 'production-bot',
+};
+const productionRaw = raw.replace(testBot, productionEnv.LINE_PRODUCTION_BOT_ID);
+const productionRequest = (body, secret = productionEnv.LINE_PRODUCTION_CHANNEL_SECRET) =>
+  makeRequest(body, signature(secret, body));
+assert.equal((await handle(health, {...env, RECEIVER_ENVIRONMENT: 'production'})).status, 503);
+assert.equal((await handle(health, {...productionEnv, LINE_TEST_CHANNEL_SECRET: testSecret})).status, 503);
+assert.equal((await handle(health, productionEnv)).status, 200);
+assert.equal((await handle(productionRequest(productionRaw, testSecret), productionEnv)).status, 401);
+assert.equal((await handle(productionRequest(raw), productionEnv)).status, 403);
+assert.equal((await handle(productionRequest(productionRaw), productionEnv, async (url, options) => {
+  const envelope = JSON.parse(options.body);
+  assert.equal(url, productionEnv.GAS_WORKER_URL);
+  assert.equal(envelope.signature,
+    signature(productionEnv.GAS_WORKER_SECRET, 'production.' + envelope.timestamp + '.' + envelope.payload));
+  return Response.json({ok: true});
+})).status, 200);
 console.log('Edge relay tests passed');

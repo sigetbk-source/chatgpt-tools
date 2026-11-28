@@ -9,16 +9,63 @@ const LEGACY_HEADERS = [
 ];
 const HEADERS = [...LEGACY_HEADERS, '受信経路詳細', 'LINE送信元種別', 'LINEグループID', '転送受付'];
 const INBOX_LAST_COLUMN = 'AE';
-const HEALTH_FOLDER = '死活監視（テスト専用）';
+const STORAGE = {
+  test: {
+    rootName: '業務連絡管理（テスト専用）', ledgerName: '業務連絡台帳（テスト専用）',
+    healthFolder: '死活監視（テスト専用）', handler: 'processTestInbox',
+  },
+  production: {
+    rootName: '業務連絡管理（本番専用）', ledgerName: '業務連絡台帳（本番専用）',
+    healthFolder: '死活監視（本番専用）', handler: 'processProductionInbox',
+  },
+};
 const HEALTH_MARKER = 'synthetic-receiver-check.txt';
 const COL = Object.fromEntries(HEADERS.map((name, index) => [name, index]));
 const ATTACHMENT_TYPES = ['image', 'video', 'audio', 'file'];
 const MAX_ATTEMPTS = 6;
 
-function storageSettings_() {
+function storageSettings_(environment = 'test') {
   const p = PropertiesService.getScriptProperties().getProperties();
-  if (p.ENVIRONMENT !== 'test' || !p.TEST_ROOT_ID) throw new Error('test_config_required');
-  return p;
+  if (p.ENVIRONMENT !== environment) throw new Error('receiver_environment_mismatch');
+  return receiverSettings_(p);
+}
+
+function receiverSettings_(p) {
+  const production = p.ENVIRONMENT === 'production';
+  if (!production && p.ENVIRONMENT !== 'test') throw new Error('receiver_environment_required');
+  const prefix = production ? 'PRODUCTION' : 'TEST';
+  if (Object.keys(p).some(key => production ? /^(TEST_|LINE_TEST_)/.test(key) : /^(PRODUCTION_|LINE_PRODUCTION_)/.test(key))) {
+    throw new Error('mixed_receiver_environments');
+  }
+  if (!p[prefix + '_ROOT_ID']) throw new Error('receiver_root_required');
+  return Object.assign({}, p, {
+    rootId: p[prefix + '_ROOT_ID'],
+    sheetId: p[prefix + '_SHEET_ID'],
+    botId: p[prefix + '_BOT_ID'],
+    botBasicId: p[prefix + '_BOT_BASIC_ID'],
+    accessToken: p['LINE_' + prefix + '_ACCESS_TOKEN'],
+    storage: STORAGE[p.ENVIRONMENT],
+    prefix,
+  });
+}
+
+function storageBinding_(rootId, sheetId, archiveId, attachmentsId) {
+  return JSON.stringify([rootId, sheetId, archiveId, attachmentsId]);
+}
+
+function requireProductionStorage_(config) {
+  const ids = [config.rootId, config.sheetId, config.ARCHIVE_ID, config.ATTACHMENTS_ID];
+  if (ids.some(id => !id) || config.PRODUCTION_STORAGE_BINDING !== storageBinding_(...ids)) {
+    throw new Error('setup_production_storage_first');
+  }
+}
+
+function receiverRoot_(config) {
+  const root = DriveApp.getFolderById(config.rootId);
+  if (root.getName() !== config.storage.rootName || root.getSharingAccess() !== DriveApp.Access.PRIVATE) {
+    throw new Error('receiver_root_must_be_private');
+  }
+  return root;
 }
 
 function postResult_(ok) {
@@ -26,36 +73,44 @@ function postResult_(ok) {
 }
 
 function configureTestBotIdentity() {
-  const config = storageSettings_();
-  if (!/^@[A-Za-z0-9_-]+$/.test(config.TEST_BOT_BASIC_ID || '') || !config.LINE_TEST_ACCESS_TOKEN) {
-    throw new Error('test_bot_credentials_required');
+  configureReceiverBotIdentity_(storageSettings_());
+}
+
+function configureProductionBotIdentity() {
+  configureReceiverBotIdentity_(storageSettings_('production'));
+}
+
+function configureReceiverBotIdentity_(config) {
+  if (!/^@[A-Za-z0-9_-]+$/.test(config.botBasicId || '') || !config.accessToken) {
+    throw new Error('receiver_bot_credentials_required');
   }
   const response = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', {
-    headers: {Authorization: 'Bearer ' + config.LINE_TEST_ACCESS_TOKEN},
+    headers: {Authorization: 'Bearer ' + config.accessToken},
     followRedirects: false, muteHttpExceptions: true,
   });
   if (response.getResponseCode() !== 200) throw new Error('line_bot_info_unavailable');
   const bot = JSON.parse(response.getContentText());
-  if (bot.basicId !== config.TEST_BOT_BASIC_ID || !/^U[0-9a-f]{32}$/.test(bot.userId || '')) {
-    throw new Error('line_test_bot_mismatch');
+  if (bot.basicId !== config.botBasicId || !/^U[0-9a-f]{32}$/.test(bot.userId || '')) {
+    throw new Error('line_receiver_bot_mismatch');
   }
-  PropertiesService.getScriptProperties().setProperty('TEST_BOT_ID', bot.userId);
+  PropertiesService.getScriptProperties().setProperty(config.prefix + '_BOT_ID', bot.userId);
 }
 
 function doPost(e) {
   try {
-    const config = storageSettings_();
+    const config = receiverSettings_(PropertiesService.getScriptProperties().getProperties());
     const body = e && e.postData && e.postData.contents;
     if (!body || body.length > 710000) return postResult_(false);
     const envelope = JSON.parse(body);
     if (envelope && envelope.kind === 'receiver_health') return receiverHealth_(config, envelope);
-    if (!config.TEST_BOT_ID || !config.WORKER_SECRET || config.WORKER_SECRET.length < 32) return postResult_(false);
-    if (!validEnvelope_(envelope, config.WORKER_SECRET, Date.now())) return postResult_(false);
+    if (!config.botId || !config.sheetId || !config.WORKER_SECRET || config.WORKER_SECRET.length < 32) return postResult_(false);
+    if (!validEnvelope_(envelope, config.WORKER_SECRET, Date.now(), config.ENVIRONMENT === 'production' ? 'production.' : '')) return postResult_(false);
     const raw = Utilities.newBlob(Utilities.base64Decode(envelope.payload)).getDataAsString('UTF-8');
     const payload = JSON.parse(raw);
-    if (payload.destination !== config.TEST_BOT_ID || !Array.isArray(payload.events)) return postResult_(false);
+    if (payload.destination !== config.botId || !Array.isArray(payload.events)) return postResult_(false);
     const rows = payload.events.map(event => eventRow_(event, new Date(), config));
-    if (rows.length) withLock_(() => appendEvents_(config.TEST_SHEET_ID, rows));
+    if (config.ENVIRONMENT === 'production') requireProductionStorage_(config);
+    if (rows.length) withLock_(() => appendEvents_(config.sheetId, rows));
     return postResult_(true);
   } catch (_) {
     return postResult_(false);
@@ -70,16 +125,14 @@ function receiverHealth_(config, envelope) {
       !validEnvelope_(envelope, secret, now)) return postResult_(false);
   const payload = JSON.parse(Utilities.newBlob(Utilities.base64Decode(envelope.payload)).getDataAsString('UTF-8'));
   if (payload.kind !== 'receiver_health' || !/^[a-f0-9]{32}$/.test(payload.nonce || '') ||
-      !config.TEST_SHEET_ID || !config.ARCHIVE_ID || !config.ATTACHMENTS_ID) return postResult_(false);
+      !config.sheetId || !config.ARCHIVE_ID || !config.ATTACHMENTS_ID) return postResult_(false);
 
   return withLock_(() => {
-    const root = DriveApp.getFolderById(config.TEST_ROOT_ID);
-    if (root.getName() !== '業務連絡管理（テスト専用）' || root.getSharingAccess() !== DriveApp.Access.PRIVATE) {
-      return postResult_(false);
-    }
-    const dates = Sheets.Spreadsheets.Values.get(config.TEST_SHEET_ID, INBOX + '!D2:D',
+    if (config.ENVIRONMENT === 'production') requireProductionStorage_(config);
+    const root = receiverRoot_(config);
+    const dates = Sheets.Spreadsheets.Values.get(config.sheetId, INBOX + '!D2:D',
       {valueRenderOption: 'UNFORMATTED_VALUE'}).values || [];
-    const states = Sheets.Spreadsheets.Values.get(config.TEST_SHEET_ID, INBOX + '!P2:P').values || [];
+    const states = Sheets.Spreadsheets.Values.get(config.sheetId, INBOX + '!P2:P').values || [];
     let pending = 0;
     let oldestPendingSeconds = 0;
     const pendingStates = ['受信済み', '添付取得待ち', '再試行待ち'];
@@ -91,7 +144,7 @@ function receiverHealth_(config, envelope) {
       oldestPendingSeconds = Math.max(oldestPendingSeconds, Math.floor((now - received) / 1000));
     }
 
-    const markerFolder = folder_(root, HEALTH_FOLDER);
+    const markerFolder = folder_(root, config.storage.healthFolder);
     const lookup = markerFolder.getFilesByName(HEALTH_MARKER);
     const content = 'receiver-health-v1:' + payload.nonce;
     let marker;
@@ -110,12 +163,12 @@ function receiverHealth_(config, envelope) {
   });
 }
 
-function validEnvelope_(envelope, key, now) {
+function validEnvelope_(envelope, key, now, audience = '') {
   if (!envelope || typeof envelope.timestamp !== 'string' || !/^\d{10}$/.test(envelope.timestamp) ||
       Math.abs(now / 1000 - Number(envelope.timestamp)) > 120 || typeof envelope.payload !== 'string' ||
       typeof envelope.signature !== 'string' || envelope.signature.length !== 44) return false;
   const check = Utilities.base64Encode(Utilities.computeHmacSha256Signature(
-    envelope.timestamp + '.' + envelope.payload, key, Utilities.Charset.UTF_8));
+    audience + envelope.timestamp + '.' + envelope.payload, key, Utilities.Charset.UTF_8));
   let mismatch = 0;
   for (let i = 0; i < check.length; i++) mismatch |= check.charCodeAt(i) ^ envelope.signature.charCodeAt(i);
   return mismatch === 0;
@@ -136,7 +189,7 @@ function eventRow_(event, now, config = {}) {
   if (encoded.length > 45000) throw new Error('event_too_large');
   const conversation = source.groupId || source.roomId || (source.type === 'user' ? source.userId : '');
   const eventDate = new Date(event.timestamp);
-  return [id, 'LINE', 'test', now.toISOString(), now.toISOString(), source.userId || '', '', conversation || '',
+  return [id, 'LINE', config.ENVIRONMENT || 'test', now.toISOString(), now.toISOString(), source.userId || '', '', conversation || '',
     id, message.id || '', message.type || '', message.type === 'text' ? message.text || '' : '',
     message.fileName || '', '', '', attachment ? '添付取得待ち' : '受信済み', '未処理', '', '', '',
     0, '', encoded, 0, event.type || '', Number.isFinite(eventDate.getTime()) ? eventDate.toISOString() : '', 0,
@@ -177,19 +230,23 @@ function appendEvents_(sheetId, rows) {
 }
 
 function setupTestStorage() {
-  const config = storageSettings_();
+  setupReceiverStorage_(storageSettings_());
+}
+
+function setupProductionStorage() {
+  setupReceiverStorage_(storageSettings_('production'));
+}
+
+function setupReceiverStorage_(config) {
   const props = PropertiesService.getScriptProperties();
   withLock_(() => {
-    const root = DriveApp.getFolderById(config.TEST_ROOT_ID);
-    if (root.getName() !== '業務連絡管理（テスト専用）' || root.getSharingAccess() !== DriveApp.Access.PRIVATE) {
-      throw new Error('test_root_must_be_private');
-    }
-    const name = '業務連絡台帳（テスト専用）';
+    const root = receiverRoot_(config);
+    const name = config.storage.ledgerName;
     const existing = root.getFilesByName(name);
     let ledger;
     if (existing.hasNext()) {
       ledger = SpreadsheetApp.openById(existing.next().getId());
-      if (existing.hasNext()) throw new Error('duplicate_test_spreadsheets');
+      if (existing.hasNext()) throw new Error('duplicate_receiver_spreadsheets');
     } else {
       ledger = SpreadsheetApp.create(name);
       DriveApp.getFileById(ledger.getId()).moveTo(root);
@@ -207,10 +264,18 @@ function setupTestStorage() {
     const archive = folder_(root, ARCHIVE);
     const attachments = folder_(root, ATTACHMENTS);
     SpreadsheetApp.flush();
-    props.setProperties({TEST_SHEET_ID: ledger.getId(), ARCHIVE_ID: archive.getId(), ATTACHMENTS_ID: attachments.getId()});
-    if (config.TEST_BOT_ID && config.LINE_TEST_ACCESS_TOKEN && config.WORKER_SECRET && config.WORKER_SECRET.length >= 32 &&
-        !ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'processTestInbox')) {
-      ScriptApp.newTrigger('processTestInbox').timeBased().everyMinutes(1).create();
+    const sheetId = ledger.getId();
+    const archiveId = archive.getId();
+    const attachmentsId = attachments.getId();
+    const settings = {[config.prefix + '_SHEET_ID']: sheetId, ARCHIVE_ID: archiveId, ATTACHMENTS_ID: attachmentsId};
+    if (config.ENVIRONMENT === 'production') {
+      settings.PRODUCTION_STORAGE_BINDING = storageBinding_(config.rootId, sheetId, archiveId, attachmentsId);
+    }
+    props.setProperties(settings);
+    const handler = config.storage.handler;
+    if (config.botId && config.accessToken && config.WORKER_SECRET && config.WORKER_SECRET.length >= 32 &&
+        !ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === handler)) {
+      ScriptApp.newTrigger(handler).timeBased().everyMinutes(1).create();
     }
   });
 }
@@ -255,8 +320,18 @@ function folder_(parent, name) {
 }
 
 function processTestInbox() {
-  const config = storageSettings_();
-  processInbox_(config, row => attachment_(row, config.LINE_TEST_ACCESS_TOKEN));
+  processReceiverInbox_(storageSettings_());
+}
+
+function processProductionInbox() {
+  const config = storageSettings_('production');
+  requireProductionStorage_(config);
+  receiverRoot_(config);
+  processReceiverInbox_(config);
+}
+
+function processReceiverInbox_(config) {
+  processInbox_(config, row => attachment_(row, config.accessToken));
 }
 
 const OCR_INBOX_FILE = 'ocr-inbox-test.json';
@@ -323,7 +398,7 @@ function enableTestOcrInbox() {
 function processInbox_(config, loadAttachment, allowedIds = null) {
   const stop = Date.now() + 45000;
   while (Date.now() < stop) {
-    const claim = withLock_(() => claimInbox_(config.TEST_SHEET_ID, Date.now(), allowedIds));
+    const claim = withLock_(() => claimInbox_(config.sheetId, Date.now(), allowedIds));
     if (!claim) return;
     let content;
     let error = '';
@@ -361,7 +436,7 @@ function writeRow_(sheetId, claim) {
 
 function finishInbox_(config, claim, content, error) {
   const range = INBOX + '!A' + claim.number + ':' + INBOX_LAST_COLUMN + claim.number;
-  const current = Sheets.Spreadsheets.Values.get(config.TEST_SHEET_ID, range, {
+  const current = Sheets.Spreadsheets.Values.get(config.sheetId, range, {
     valueRenderOption: 'UNFORMATTED_VALUE',
   }).values;
   if (!current || current[0][0] !== claim.row[0] || Number(current[0][COL['処理リース']]) !== claim.lease) return;
@@ -396,7 +471,7 @@ function finishInbox_(config, claim, content, error) {
   const retry = error && attempts < MAX_ATTEMPTS;
   row[COL['次回試行時刻']] = retry ? Date.now() + 60000 * 2 ** (attempts - 1) : 0;
   row[COL['保存状態']] = retry ? '再試行待ち' : error ? '保存失敗' : '保存済み';
-  writeRow_(config.TEST_SHEET_ID, claim);
+  writeRow_(config.sheetId, claim);
 }
 
 function attachment_(row, token) {

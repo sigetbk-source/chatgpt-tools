@@ -45,7 +45,13 @@ const empty = status => new Response(null, {status});
 
 export async function handle(request, env, forward = fetch) {
   const url = new URL(request.url);
-  const configured = env.LINE_TEST_CHANNEL_SECRET && env.LINE_TEST_BOT_ID &&
+  const environment = env.RECEIVER_ENVIRONMENT ?? 'test';
+  const production = environment === 'production';
+  const lineSecret = production ? env.LINE_PRODUCTION_CHANNEL_SECRET : env.LINE_TEST_CHANNEL_SECRET;
+  const botId = production ? env.LINE_PRODUCTION_BOT_ID : env.LINE_TEST_BOT_ID;
+  const mixed = production ? env.LINE_TEST_CHANNEL_SECRET || env.LINE_TEST_BOT_ID :
+    env.LINE_PRODUCTION_CHANNEL_SECRET || env.LINE_PRODUCTION_BOT_ID;
+  const configured = (environment === 'test' || production) && !mixed && lineSecret && botId &&
     env.GAS_WORKER_SECRET && env.GAS_WORKER_SECRET.length >= 32 &&
     /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(env.GAS_WORKER_URL || '');
   if (request.method === 'GET' && url.pathname === '/healthz' && !url.search) return empty(configured ? 200 : 503);
@@ -57,7 +63,7 @@ export async function handle(request, env, forward = fetch) {
   const raw = await readBody(request.body);
   if (!raw) return empty(413);
   const signature = Uint8Array.from(atob(supplied), char => char.charCodeAt(0));
-  if (!await crypto.subtle.verify('HMAC', await key(env.LINE_TEST_CHANNEL_SECRET, 'verify'), signature, raw)) return empty(401);
+  if (!await crypto.subtle.verify('HMAC', await key(lineSecret, 'verify'), signature, raw)) return empty(401);
 
   let parsed;
   try {
@@ -65,14 +71,15 @@ export async function handle(request, env, forward = fetch) {
   } catch {
     return empty(400);
   }
-  if (parsed?.destination !== env.LINE_TEST_BOT_ID) return empty(403);
+  if (parsed?.destination !== botId) return empty(403);
   if (!Array.isArray(parsed.events)) return empty(400);
   if (!parsed.events.length) return empty(200);
 
   const timestamp = String(Math.floor(Date.now() / 1000));
   const payload = base64(raw);
+  const audience = production ? 'production.' : '';
   const proof = await crypto.subtle.sign('HMAC', await key(env.GAS_WORKER_SECRET, 'sign'),
-    utf8.encode(timestamp + '.' + payload));
+    utf8.encode(audience + timestamp + '.' + payload));
   try {
     const signal = AbortSignal.timeout(7000);
     let response = await forward(env.GAS_WORKER_URL, {method: 'POST', redirect: 'manual', signal,

@@ -64,3 +64,21 @@ Workerの設定確認、認証付きGASの台帳読み取り、専用Driveフォ
 - [Apps Scriptウェブアプリ](https://developers.google.com/apps-script/guides/web)
 - [Apps Scriptの上限](https://developers.google.com/apps-script/guides/services/quotas)
 - [Cloudflare Workersのプラン別上限](https://developers.cloudflare.com/workers/platform/limits/)
+
+## 本番受信の事前確認と切替
+
+Cloudflare Worker、本番受信GAS、Driveルート、台帳をテスト環境と既存システムから分離する。本番受信は台帳とDriveへの保存までを対象とする。ローカルOCR、送信、業務判断の自動実行は別々に導入・検証する。
+
+### 切替前にできること
+
+1. マイドライブに新規の `業務連絡管理（本番専用）` フォルダを作り、新規スタンドアロンGASに `Code.gs` と `appsscript.json` を配置する。台帳、添付、原文ログと各親階層の共有画面を確認する。`PRIVATE` の判定はリンク共有の確認であり、明示的なユーザー・グループへの共有は共有画面で照合する。
+2. 本番GASに `ENVIRONMENT=production`、`PRODUCTION_ROOT_ID`、`PRODUCTION_BOT_BASIC_ID`、`LINE_PRODUCTION_ACCESS_TOKEN`、新規生成の `WORKER_SECRET` を設定する。トークンは既存システムが利用中の資格情報を失効させずに用意する。`configureProductionBotIdentity` でBotの本人性を照合してから、`setupProductionStorage` を実行する。台帳と保存フォルダのIDはセットアップが保存する。再設定時は同じ手順でBot照合と初期化を実行する。
+3. 新規GASを所有者実行のウェブアプリとしてデプロイする。Workerは `edge/` のWrangler設定で `--env production` を指定し、秘密領域に `LINE_PRODUCTION_CHANNEL_SECRET`、`LINE_PRODUCTION_BOT_ID`、`GAS_WORKER_URL`、`GAS_WORKER_SECRET` を設定する。GAS URLは本番専用の `/exec`、共有鍵は本番GASと同じ値。テスト用Workerのデプロイと設定は独立している。
+4. 本番の既存Webhookを保存したまま、新しいURLを指定して [LINEのWebhook検証](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) を実行する。空イベントの検証はLINEからWorkerまでを確認する。下流は独立鍵の監視リクエストを使って、GASの台帳読み取りとDriveマーカー書き込みを別途確認する。監視は既存の受信やMacと分離し、障害・復旧の両方が独立した連絡先に届くことを確認する。
+5. テスト用LINEでテキスト、画像、Word、PDF、動画、音声、スタンプ、位置を照合する。受信ID、原文ID、保存対象の実ファイルID・MIME・サイズ、再配信時の重複排除を確認し、未対応や保存上限に達したメディアの扱いを記録する。結果と切替版をNotionの進捗に記録する。
+
+### 承認後の切替と復旧
+
+1. 旧Webhook URL、使用・再配信の設定、旧デプロイ版と最終受信時刻を記録する。旧データと旧経路を確保し、新経路の準備と監視が合格した時点でWebhook URLを切り替える。
+2. 本人からの識別できるテスト連絡で、新台帳の受信ID、保存済み状態、Drive原文・添付まで照合する。初回受信時刻と旧経路の最終受信時刻の間をLINEの記録・エラー統計・両台帳で確認する。再配信だけで回復できるとは限らないため、記録に差がある場合は対象イベントを別途照合する。
+3. 確認用連絡が台帳・Driveまで保存されない、別環境へ書き込まれる、または受信が続けて失敗した場合は、旧URLと直前の設定に戻して疎通と保存を確認する。新台帳・ファイル・処理待ち行も保全し、WebhookイベントIDと時刻を使って照合する。
