@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from receiver_health import (RestrictedRedirects, check_receiver, email_settings, record_check,
-                             send_email_notice, send_pending_notices)
+                             run_email_drill, send_email_notice, send_pending_notices)
 
 
 SECRET = 'local-mock-key' * 3
@@ -76,6 +76,13 @@ class HealthTest(unittest.TestCase):
             self.assertEqual([notification[1] for notification in delivered], ['outage', 'recovered'])
             send_pending_notices(path, delivered.append)
             self.assertEqual(len(delivered), 2)
+
+    def test_email_drill_exercises_outage_and_recovery_without_live_receiver(self):
+        delivered = []
+        run_email_drill(delivered.append, 3)
+        self.assertEqual([notification[1:] for notification in delivered], [
+            ('outage', 'storage_unavailable', 3), ('recovered', 'healthy', 0),
+        ])
 
     def test_email_uses_tls_and_contains_only_health_status(self):
         test = self

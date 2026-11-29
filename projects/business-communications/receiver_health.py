@@ -12,6 +12,7 @@ import secrets
 import smtplib
 import sqlite3
 import ssl
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -122,18 +123,42 @@ def send_pending_notices(database, deliver):
         db.close()
 
 
+def run_email_drill(deliver, failures_before_alert):
+    with tempfile.TemporaryDirectory(prefix='line-health-drill-') as folder:
+        database = Path(folder) / 'drill.sqlite'
+        for _ in range(failures_before_alert):
+            record_check(database, 'storage_unavailable', failures_before_alert, queue_email=True)
+        record_check(database, 'healthy', failures_before_alert, queue_email=True)
+        send_pending_notices(database, deliver)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('state_db', type=Path)
+    parser.add_argument('state_db', type=Path, nargs='?')
     parser.add_argument('--failures', type=int, default=3)
     parser.add_argument('--max-pending-age', type=int, default=600)
     parser.add_argument('--email', choices=('test', 'production'), metavar='ENVIRONMENT',
                         help='send notices using the dedicated SMTP settings')
+    parser.add_argument('--drill-email', action='store_true',
+                        help='send one simulated outage and recovery without contacting the receiver')
     args = parser.parse_args()
+    if args.drill_email and (args.state_db is not None or args.email):
+        parser.error('--drill-email uses its own temporary state and cannot be combined with --email')
+    if not args.drill_email and args.state_db is None:
+        parser.error('state_db is required for live monitoring')
     if min(args.failures, args.max_pending_age) < 1:
         parser.error('thresholds must be positive')
     os.umask(0o077)
     try:
+        if args.drill_email:
+            settings = email_settings(os.environ)
+            try:
+                run_email_drill(lambda notice: send_email_notice(settings, '模擬試験', notice), args.failures)
+            except (OSError, smtplib.SMTPException):
+                print(json.dumps({'result': 'drill_email_failed'}))
+                return 1
+            print(json.dumps({'result': 'drill_accepted_by_smtp', 'emails': 2}))
+            return 0
         settings = email_settings(os.environ) if args.email else None
         with args.state_db.with_name(args.state_db.name + '.lock').open('a') as lock:
             try:

@@ -55,7 +55,7 @@ Workerの設定確認、認証付きGASの台帳読み取り、専用Driveフォ
 
 メール通知を有効にする場合は、Worker・受信用GAS・Macから独立した実行環境で、`python3 receiver_health.py /path/to/test-health.db --email test` を定期実行する。本番は専用DBで `--email production` を指定する。初期の検証間隔は5分とし、同じDBで再実行する。SMTPのTLSポート465を使用し、実行環境の秘密領域に `RECEIVER_ALERT_HOST`、`RECEIVER_ALERT_USERNAME`、`RECEIVER_ALERT_PASSWORD`、`RECEIVER_ALERT_SENDER`、`RECEIVER_ALERT_RECIPIENT` を設定する。宛先は運用者本人。メッセージには障害・復旧の状態と連続失敗回数だけを含める。
 
-SMTPに届かなかった通知は同じMessage-IDで次回に再試行し、未送信の障害・復旧通知を発生順に処理する。SMTPの受理後に応答が途切れた場合は同じ通知が再配信されることがある。テスト側で障害を模擬し、通知が届くこと、戻して復旧通知が届くことを照合する。実行環境と通知先を設定して試験するまでは、メールの実到達は未確認。
+SMTPに届かなかった通知は同じMessage-IDで次回に再試行し、未送信の障害・復旧通知を発生順に処理する。SMTPの受理後に応答が途切れた場合は同じ通知が再配信されることがある。SMTPの設定だけで `python3 receiver_health.py --drill-email` を実行し、「模擬試験」の障害・復旧メールが各1通届くことを照合する。模擬試験は使い捨てDBを使い、Webhook・GAS・Driveや監視中のDBを操作しない。コマンド成功はSMTPの受理を示す。メール受信箱で到達を確認する。実行環境と通知先を設定して試験するまでは、メールの実到達は未確認。
 
 
 ## 資格情報と移行前の確認
