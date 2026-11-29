@@ -58,6 +58,15 @@ Workerの設定確認、認証付きGASの台帳読み取り、専用Driveフォ
 SMTPに届かなかった通知は同じMessage-IDで次回に再試行し、未送信の障害・復旧通知を発生順に処理する。SMTPの受理後に応答が途切れた場合は同じ通知が再配信されることがある。SMTPの設定だけで `python3 receiver_health.py --drill-email` を実行し、「模擬試験」の障害・復旧メールが各1通届くことを照合する。模擬試験は使い捨てDBを使い、Webhook・GAS・Driveや監視中のDBを操作しない。コマンド成功はSMTPの受理を示す。メール受信箱で到達を確認する。実行環境と通知先を設定して試験するまでは、メールの実到達は未確認。
 
 
+### Muse VMで定期実行
+
+Muse VMでは稼働済みのランタイムcronを利用する。HTTPSは接続確認済みで、SMTP 465の直接接続は使えない。テスト設定は `RECEIVER_ALERT_TRANSPORT=gmail` とし、[Gmail API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send) にHTTPSで通知を送る。本人への通知専用に `gmail.send` だけを認可する。送信元と宛先は既存の `RECEIVER_ALERT_SENDER` と `RECEIVER_ALERT_RECIPIENT` を使う。
+
+`RECEIVER_GMAIL_CLIENT_ID`、`RECEIVER_GMAIL_CLIENT_SECRET`、`RECEIVER_GMAIL_REFRESH_TOKEN`、GASと共通の `RECEIVER_HEALTH_SECRET` は、VMの秘密領域（ファイルなら0600）からプロセス環境へ渡す。Gmailの認証情報は送信専用とし、既存のDrive用認可を流用しない。[Google OAuthのテスト公開設定](https://developers.google.com/identity/protocols/oauth2#expiration) には更新トークンの有効期限がある。定期運用に移す前に更新条件を確認する。
+
+1. VM内の永続化されるホーム配下にコードとテスト専用状態DBの保存先を用意する。テスト用Worker・GASのURLと監視鍵を設定し、まず送信なしで受信監視が `healthy` になることを確認する。
+2. Gmail認可と設定の完了後、`python3 receiver_health.py --drill-email` で模擬障害・復旧の2通を確認する。その後、テスト専用状態DBを指定した `python3 receiver_health.py /path/to/test-monitor.sqlite --email test` を5分間隔で登録し、連続実行とVM再起動後の状態引き継ぎを確認する。
+
 ### 独立したLinuxホストで定期実行
 
 常時起動のLinuxホストを使用する場合は、[systemd用のserviceとtimer](deploy/)を使える。ホストにはsystemdの `LoadCredential` とPython 3、HTTPS・SMTPの外向き接続が必要。テスト／本番ごとに設定、資格情報ファイル、監視DBが分かれる。

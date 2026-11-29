@@ -1,14 +1,17 @@
 import base64
+import email
 import hashlib
 import hmac
 import json
 import tempfile
 import unittest
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from receiver_health import (RestrictedRedirects, check_receiver, email_settings, record_check,
-                             run_email_drill, secret_value, send_email_notice, send_pending_notices)
+from receiver_health import (AlertDeliveryError, NoAlertRedirect, RestrictedRedirects, check_receiver,
+                             email_settings, notice_message, record_check, run_email_drill, secret_value,
+                             send_email_notice, send_gmail_notice, send_pending_notices)
 
 
 SECRET = 'local-mock-key' * 3
@@ -126,6 +129,45 @@ class HealthTest(unittest.TestCase):
         self.assertIn('障害', message['Subject'])
         self.assertIn('backlog', message.get_content())
         self.assertNotIn('test-only-secret', message.as_string())
+
+    def test_gmail_refresh_and_notice_use_fixed_https_endpoints(self):
+        settings = email_settings({
+            'RECEIVER_ALERT_TRANSPORT': 'gmail', 'RECEIVER_ALERT_SENDER': 'monitor@example.test',
+            'RECEIVER_ALERT_RECIPIENT': 'owner@example.test', 'RECEIVER_GMAIL_CLIENT_ID': 'test-client',
+            'RECEIVER_GMAIL_CLIENT_SECRET': 'test-secret', 'RECEIVER_GMAIL_REFRESH_TOKEN': 'test-refresh',
+        })
+        self.assertNotIn('password', settings)
+        message = notice_message(settings, 'テスト', ('sample', 'outage', 'backlog', 3))
+        calls = []
+
+        class FakeHTTP:
+            def open(self, request, **kwargs):
+                calls.append(request)
+                if len(calls) == 1:
+                    return Reply({'access_token': 'test-token'})
+                return Reply({'id': 'accepted'})
+
+        send_gmail_notice(settings, message, opener=FakeHTTP())
+        refresh, delivery = calls
+        self.assertEqual(refresh.full_url, 'https://oauth2.googleapis.com/token')
+        self.assertEqual(urllib.parse.parse_qs(refresh.data.decode())['refresh_token'], ['test-refresh'])
+        self.assertEqual(delivery.full_url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
+        self.assertEqual(delivery.get_header('Authorization'), 'Bearer test-token')
+        raw = base64.urlsafe_b64decode(json.loads(delivery.data)['raw'])
+        self.assertEqual(email.message_from_bytes(raw)['To'], 'owner@example.test')
+        self.assertNotIn(b'test-refresh', raw)
+
+    def test_bad_gmail_token_prevents_send_and_redirects_are_refused(self):
+        class InvalidAuth:
+            def open(self, request, **kwargs):
+                if request.full_url != 'https://oauth2.googleapis.com/token':
+                    raise AssertionError('sent with invalid access token')
+                return Reply({'access_token': 'bad\ntoken'})
+
+        with self.assertRaisesRegex(AlertDeliveryError, 'gmail_auth_failed'):
+            send_gmail_notice({'client_id': 'x', 'client_secret': 'y', 'refresh_token': 'z'}, None, InvalidAuth())
+        request = urllib.request.Request('https://oauth2.googleapis.com/token', b'credential')
+        self.assertIsNone(NoAlertRedirect().redirect_request(request, None, 302, '', {}, GAS))
 
     def test_only_google_echo_redirect_may_follow_signed_post(self):
         handler = RestrictedRedirects()

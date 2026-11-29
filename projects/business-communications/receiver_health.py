@@ -15,6 +15,7 @@ import ssl
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 from pathlib import Path
@@ -98,18 +99,29 @@ def secret_value(environment, name):
 
 
 def email_settings(environment):
-    settings = {name: environment.get('RECEIVER_ALERT_' + name.upper(), '')
-                for name in ('host', 'username', 'sender', 'recipient')}
-    settings['password'] = secret_value(environment, 'RECEIVER_ALERT_PASSWORD')
-    if not all(settings.values()) or not re.fullmatch(r'[A-Za-z0-9.-]+', settings['host']):
+    transport = environment.get('RECEIVER_ALERT_TRANSPORT', 'smtp')
+    settings = {name: environment.get('RECEIVER_ALERT_' + name.upper(), '') for name in ('sender', 'recipient')}
+    if transport == 'smtp':
+        settings['host'] = environment.get('RECEIVER_ALERT_HOST', '')
+        settings['username'] = environment.get('RECEIVER_ALERT_USERNAME', '')
+        settings['password'] = secret_value(environment, 'RECEIVER_ALERT_PASSWORD')
+        if not re.fullmatch(r'[A-Za-z0-9.-]+', settings['host']):
+            raise ValueError('receiver alert settings are incomplete')
+    elif transport == 'gmail':
+        for name in ('client_id', 'client_secret', 'refresh_token'):
+            settings[name] = secret_value(environment, 'RECEIVER_GMAIL_' + name.upper())
+    else:
+        raise ValueError('unsupported receiver alert transport')
+    if not all(settings.values()):
         raise ValueError('receiver alert settings are incomplete')
+    settings['transport'] = transport
     for name in ('sender', 'recipient'):
         if not re.fullmatch(r'[^<>\s@,;]+@[A-Za-z0-9.-]+', settings[name]):
             raise ValueError('receiver alert address is invalid')
     return settings
 
 
-def send_email_notice(settings, label, notification, smtp=smtplib.SMTP_SSL):
+def notice_message(settings, label, notification):
     notice_id, notice, result, failures = notification
     message = EmailMessage()
     message['From'] = settings['sender']
@@ -117,6 +129,55 @@ def send_email_notice(settings, label, notification, smtp=smtplib.SMTP_SSL):
     message['Message-ID'] = f'<receiver-{notice_id}@{settings["sender"].rsplit("@", 1)[1]}>'
     message['Subject'] = f'LINE受信監視（{label}） ' + ('障害' if notice == 'outage' else '復旧')
     message.set_content(f'監視結果 {result}\n連続失敗回数 {failures}\n')
+    return message
+
+
+class AlertDeliveryError(OSError):
+    pass
+
+
+class NoAlertRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def post_gmail_json(opener, endpoint, body, headers, failure):
+    request = urllib.request.Request(endpoint, body, headers)
+    try:
+        with opener.open(request, timeout=15) as response:
+            data = json.loads(response.read(16385))
+        if not isinstance(data, dict):
+            raise ValueError('response is not an object')
+        return data
+    except (OSError, ValueError) as error:
+        raise AlertDeliveryError(failure) from error
+
+
+def send_gmail_notice(settings, message, opener=None):
+    opener = opener or urllib.request.build_opener(NoAlertRedirect())
+    form = urllib.parse.urlencode({
+        'grant_type': 'refresh_token', 'client_id': settings['client_id'],
+        'client_secret': settings['client_secret'], 'refresh_token': settings['refresh_token'],
+    }).encode('ascii')
+    auth = post_gmail_json(opener, 'https://oauth2.googleapis.com/token', form,
+                          {'Content-Type': 'application/x-www-form-urlencoded'}, 'gmail_auth_failed')
+    access_token = auth.get('access_token')
+    if not isinstance(access_token, str) or not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', access_token):
+        raise AlertDeliveryError('gmail_auth_failed')
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
+    result = post_gmail_json(opener, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+                             json.dumps({'raw': raw}).encode('ascii'),
+                             {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + access_token},
+                             'gmail_send_failed')
+    if not isinstance(result.get('id'), str) or not result['id']:
+        raise AlertDeliveryError('gmail_send_failed')
+
+
+def send_email_notice(settings, label, notification, smtp=smtplib.SMTP_SSL):
+    message = notice_message(settings, label, notification)
+    if settings['transport'] == 'gmail':
+        send_gmail_notice(settings, message)
+        return
     with smtp(settings['host'], 465, timeout=15, context=ssl.create_default_context()) as server:
         server.login(settings['username'], settings['password'])
         if server.send_message(message, from_addr=settings['sender'], to_addrs=[settings['recipient']]):
@@ -149,7 +210,7 @@ def main():
     parser.add_argument('--failures', type=int, default=3)
     parser.add_argument('--max-pending-age', type=int, default=600)
     parser.add_argument('--email', choices=('test', 'production'), metavar='ENVIRONMENT',
-                        help='send notices using the dedicated SMTP settings')
+                        help='deliver notices using the configured email transport')
     parser.add_argument('--drill-email', action='store_true',
                         help='send one simulated outage and recovery without contacting the receiver')
     args = parser.parse_args()
@@ -168,7 +229,8 @@ def main():
             except (OSError, smtplib.SMTPException):
                 print(json.dumps({'result': 'drill_email_failed'}))
                 return 1
-            print(json.dumps({'result': 'drill_accepted_by_smtp', 'emails': 2}))
+            transport = settings['transport']
+            print(json.dumps({'result': 'drill_accepted_by_' + transport, 'emails': 2}))
             return 0
         settings = email_settings(os.environ) if args.email else None
         with args.state_db.with_name(args.state_db.name + '.lock').open('a') as lock:
