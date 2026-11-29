@@ -58,6 +58,14 @@ Workerの設定確認、認証付きGASの台帳読み取り、専用Driveフォ
 SMTPに届かなかった通知は同じMessage-IDで次回に再試行し、未送信の障害・復旧通知を発生順に処理する。SMTPの受理後に応答が途切れた場合は同じ通知が再配信されることがある。SMTPの設定だけで `python3 receiver_health.py --drill-email` を実行し、「模擬試験」の障害・復旧メールが各1通届くことを照合する。模擬試験は使い捨てDBを使い、Webhook・GAS・Driveや監視中のDBを操作しない。コマンド成功はSMTPの受理を示す。メール受信箱で到達を確認する。実行環境と通知先を設定して試験するまでは、メールの実到達は未確認。
 
 
+### 独立したLinuxホストで定期実行
+
+常時起動のLinuxホストを使用する場合は、[systemd用のserviceとtimer](deploy/)を使える。ホストにはsystemdの `LoadCredential` とPython 3、HTTPS・SMTPの外向き接続が必要。テスト／本番ごとに設定、資格情報ファイル、監視DBが分かれる。
+
+1. `receiver_health.py` を `/opt/line-receiver-health/receiver_health.py`、`deploy/` 内の2ファイルを `/etc/systemd/system/` に設置する。テスト設定は `/etc/line-receiver-health/test/` に置く。ディレクトリとファイルは管理者のみ書き込み可能、資格情報ファイルは管理者のみ読み取り可能にする。
+2. `config` にURL、SMTPホスト、利用者名、送信元、宛先を設定する。GASと一致する監視鍵は `probe-key`、SMTPパスワードは `smtp-password` に1つずつ置く。GASの監視鍵はWebhookの共有鍵と分ける。秘密値はGit・実行ログ・ターミナル出力に記録しない。
+3. `systemctl daemon-reload` の後、`systemctl start line-receiver-health@test.service` で疎通を確認する。通知の模擬試験が到達し、監視の結果が `healthy` になったら `systemctl enable --now line-receiver-health@test.timer` を実行する。以降は前回処理の終了から約5分で再実行。タイマーとサービスのログを照合する。
+
 ## 資格情報と移行前の確認
 
 - トークン・鍵の入力や表示中は画面取得とログ出力を停止する。作業記録には設定名と設定有無だけ残す。露出した値は運用から外し、失効・再発行後に対象Botを照合してから接続を戻す。

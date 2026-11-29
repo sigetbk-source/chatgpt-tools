@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from receiver_health import (RestrictedRedirects, check_receiver, email_settings, record_check,
-                             run_email_drill, send_email_notice, send_pending_notices)
+                             run_email_drill, secret_value, send_email_notice, send_pending_notices)
 
 
 SECRET = 'local-mock-key' * 3
@@ -83,6 +83,14 @@ class HealthTest(unittest.TestCase):
         self.assertEqual([notification[1:] for notification in delivered], [
             ('outage', 'storage_unavailable', 3), ('recovered', 'healthy', 0),
         ])
+
+    def test_systemd_credentials_override_environment_and_preserve_spaces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            environment = {'CREDENTIALS_DIRECTORY': folder, 'RECEIVER_HEALTH_SECRET': 'old-key'}
+            name = 'RECEIVER_HEALTH_SECRET'
+            self.assertEqual(secret_value(environment, name), 'old-key')
+            (Path(folder) / name).write_bytes(b' new test key \r\n')
+            self.assertEqual(secret_value(environment, name), ' new test key ')
 
     def test_email_uses_tls_and_contains_only_health_status(self):
         test = self

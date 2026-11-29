@@ -1,0 +1,20 @@
+[Unit]
+Description=LINE receiver monitoring (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=line-receiver-health-%i
+StateDirectoryMode=0700
+EnvironmentFile=/etc/line-receiver-health/%i/config
+LoadCredential=RECEIVER_HEALTH_SECRET:/etc/line-receiver-health/%i/probe-key
+LoadCredential=RECEIVER_ALERT_PASSWORD:/etc/line-receiver-health/%i/smtp-password
+ExecStart=/usr/bin/python3 /opt/line-receiver-health/receiver_health.py /var/lib/line-receiver-health-%i/monitor.sqlite --email %i
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+UMask=0077
+TimeoutStartSec=3min

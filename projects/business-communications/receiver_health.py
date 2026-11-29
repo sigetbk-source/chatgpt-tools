@@ -87,9 +87,20 @@ def record_check(database, result, failures_before_alert, queue_email=False):
         db.close()
 
 
+def secret_value(environment, name):
+    directory = environment.get('CREDENTIALS_DIRECTORY')
+    if directory:
+        try:
+            return (Path(directory) / name).read_text(encoding='utf-8').rstrip('\r\n')
+        except FileNotFoundError:
+            pass
+    return environment.get(name, '')
+
+
 def email_settings(environment):
     settings = {name: environment.get('RECEIVER_ALERT_' + name.upper(), '')
-                for name in ('host', 'username', 'password', 'sender', 'recipient')}
+                for name in ('host', 'username', 'sender', 'recipient')}
+    settings['password'] = secret_value(environment, 'RECEIVER_ALERT_PASSWORD')
     if not all(settings.values()) or not re.fullmatch(r'[A-Za-z0-9.-]+', settings['host']):
         raise ValueError('receiver alert settings are incomplete')
     for name in ('sender', 'recipient'):
@@ -168,7 +179,7 @@ def main():
                 return 0
             result = check_receiver(os.environ.get('LINE_RECEIVER_WORKER_HEALTH_URL', ''),
                                     os.environ.get('LINE_RECEIVER_GAS_URL', ''),
-                                    os.environ.get('RECEIVER_HEALTH_SECRET', ''), args.max_pending_age)
+                                    secret_value(os.environ, 'RECEIVER_HEALTH_SECRET'), args.max_pending_age)
             status = record_check(args.state_db, result, args.failures, queue_email=bool(settings))
             if settings:
                 try:
