@@ -40,7 +40,9 @@ class HealthTest(unittest.TestCase):
 
         class FakeHTTP:
             def open(self, request, **kwargs):
-                if request == WORKER:
+                if request.full_url == WORKER:
+                    test.assertEqual(request.get_method(), 'GET')
+                    test.assertEqual(request.get_header('User-agent'), 'BusinessCommunicationsReceiverHealth/1.0')
                     return Reply()
                 test.assertEqual(request.full_url, GAS)
                 signed = json.loads(request.data)

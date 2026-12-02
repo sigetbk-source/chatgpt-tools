@@ -41,7 +41,9 @@ def check_receiver(worker_url, gas_url, secret, max_pending_age, opener=None):
         raise ValueError('receiver health settings are incomplete')
     opener = opener or urllib.request.build_opener(RestrictedRedirects())
     try:
-        with opener.open(worker_url, timeout=15) as response:
+        worker_request = urllib.request.Request(
+            worker_url, headers={'User-Agent': 'BusinessCommunicationsReceiverHealth/1.0'})
+        with opener.open(worker_request, timeout=15) as response:
             if response.status != 200:
                 return 'worker_unavailable'
     except OSError:
