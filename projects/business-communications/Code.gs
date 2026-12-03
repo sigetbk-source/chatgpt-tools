@@ -409,7 +409,8 @@ function processInbox_(config, loadAttachment, allowedIds = null) {
         error = 'LINE添付の取得に失敗';
       }
     }
-    withLock_(() => finishInbox_(config, claim, content, error));
+    const displayName = !error && lineDisplayName_(claim.row, config.accessToken);
+    withLock_(() => finishInbox_(config, claim, content, error, displayName));
   }
 }
 
@@ -434,13 +435,14 @@ function writeRow_(sheetId, claim) {
     {valueInputOption: 'RAW'});
 }
 
-function finishInbox_(config, claim, content, error) {
+function finishInbox_(config, claim, content, error, displayName) {
   const range = INBOX + '!A' + claim.number + ':' + INBOX_LAST_COLUMN + claim.number;
   const current = Sheets.Spreadsheets.Values.get(config.sheetId, range, {
     valueRenderOption: 'UNFORMATTED_VALUE',
   }).values;
   if (!current || current[0][0] !== claim.row[0] || Number(current[0][COL['処理リース']]) !== claim.lease) return;
   const row = claim.row;
+  row[COL['表示名']] = current[0][COL['表示名']] || displayName || '';
   const month = receiptMonth_(row);
   try {
     if (!row[COL['原文ファイルID']]) {
@@ -472,6 +474,22 @@ function finishInbox_(config, claim, content, error) {
   row[COL['次回試行時刻']] = retry ? Date.now() + 60000 * 2 ** (attempts - 1) : 0;
   row[COL['保存状態']] = retry ? '再試行待ち' : error ? '保存失敗' : '保存済み';
   writeRow_(config.sheetId, claim);
+}
+
+function lineDisplayName_(row, token) {
+  const userId = row[COL['送信者ID']];
+  if (!token || row[COL['経路']] !== 'LINE' || row[COL['LINE送信元種別']] !== 'user' ||
+      row[COL['表示名']] || !/^U[0-9a-f]{32}$/.test(userId)) return '';
+  try {
+    const response = UrlFetchApp.fetch('https://api.line.me/v2/bot/profile/' + userId, {
+      headers: {Authorization: 'Bearer ' + token}, followRedirects: false, muteHttpExceptions: true,
+    });
+    if (response.getResponseCode() !== 200) return '';
+    const profile = JSON.parse(response.getContentText());
+    return profile.userId === userId && typeof profile.displayName === 'string' ? profile.displayName : '';
+  } catch (_) {
+    return '';
+  }
 }
 
 function attachment_(row, token) {

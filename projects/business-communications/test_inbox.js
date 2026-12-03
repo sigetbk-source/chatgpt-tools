@@ -56,7 +56,9 @@ const LockService = {getScriptLock: () => ({
   tryLock: () => { check(!locked, 'nested lock'); locked = true; return true; },
   releaseLock: () => { locked = false; },
 })};
-const UrlFetchApp = {fetch: () => {
+let profileFetch;
+const UrlFetchApp = {fetch: (url, options) => {
+  if (url.startsWith('https://api.line.me/v2/bot/profile/')) return profileFetch(url, options);
   check(!locked, 'LINE content fetch blocked the ledger lock');
   attachmentDownloads++;
   return {getResponseCode: () => responseCode, getBlob: () => ({getContentType: () => 'application/pdf',
@@ -216,4 +218,25 @@ try {
 } catch (error) {
   check(error.message === 'receiver_environment_mismatch', error.message);
 }
+let profileCalls = 0;
+productionConfig.LINE_PRODUCTION_ACCESS_TOKEN = 'mock-production';
+profileFetch = (url, options) => {
+  check(!locked && url === 'https://api.line.me/v2/bot/profile/' + ownerId &&
+    options.headers.Authorization === 'Bearer mock-production', 'scoped profile request');
+  profileCalls++;
+  return {getResponseCode: () => 200,
+    getContentText: () => JSON.stringify({userId: ownerId, displayName: '=テスト表示名'})};
+};
+processProductionInbox();
+check(profileCalls === 1 && rows[size][COL['表示名']] === '=テスト表示名' &&
+  rows[size][COL['保存状態']] === '保存済み', 'direct display name and archive saved');
+check(lineDisplayName_(forwarded, 'mock-production') === '' && profileCalls === 1,
+  'forwarder profile must not be looked up');
+const unavailable = eventRow_({...textEvent, webhookEventId: 'production-profile-unavailable',
+  source: {type: 'user', userId: ownerId}}, now, productionConfig);
+rows.push(unavailable);
+profileFetch = () => { throw new Error('mock profile outage'); };
+processProductionInbox();
+check(rows[size + 1][COL['表示名']] === '' && rows[size + 1][COL['保存状態']] === '保存済み' &&
+  rows[size + 1][COL['原文ファイルID']], 'profile outage must not stop archiving');
 print('Inbox tests passed');
