@@ -43,7 +43,7 @@ async function readBody(body) {
 
 const empty = status => new Response(null, {status});
 
-export async function handle(request, env, forward = fetch) {
+export async function handle(request, env, forward = fetch, ctx) {
   const url = new URL(request.url);
   const environment = env.RECEIVER_ENVIRONMENT ?? 'test';
   const production = environment === 'production';
@@ -75,27 +75,47 @@ export async function handle(request, env, forward = fetch) {
   if (!Array.isArray(parsed.events)) return empty(400);
   if (!parsed.events.length) return empty(200);
 
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const payload = base64(raw);
+  const signingKey = await key(env.GAS_WORKER_SECRET, 'sign');
   const audience = production ? 'production.' : '';
-  const proof = await crypto.subtle.sign('HMAC', await key(env.GAS_WORKER_SECRET, 'sign'),
-    utf8.encode(audience + timestamp + '.' + payload));
+  const stored = await relay(raw, env.GAS_WORKER_URL, signingKey, audience, forward, 7000);
+  if (!stored) return empty(503);
+
+  if (ctx?.waitUntil) {
+    const ids = new Set();
+    for (const event of parsed.events) {
+      if (event?.source?.type === 'user' && /^[A-Za-z0-9_-]{1,80}$/.test(event.webhookEventId || '')) {
+        ids.add(event.webhookEventId);
+        if (ids.size === 20) break;
+      }
+    }
+    if (ids.size) {
+      const wakeup = utf8.encode(JSON.stringify({
+        kind: 'process_direct_receipts', destination: botId, eventIds: [...ids],
+      }));
+      ctx.waitUntil(relay(wakeup, env.GAS_WORKER_URL, signingKey, audience, forward, 20000));
+    }
+  }
+  return empty(200);
+}
+
+async function relay(raw, gasUrl, signingKey, audience, forward, timeout) {
   try {
-    const signal = AbortSignal.timeout(7000);
-    let response = await forward(env.GAS_WORKER_URL, {method: 'POST', redirect: 'manual', signal,
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const payload = base64(raw);
+    const proof = await crypto.subtle.sign('HMAC', signingKey, utf8.encode(audience + timestamp + '.' + payload));
+    const signal = AbortSignal.timeout(timeout);
+    let response = await forward(gasUrl, {method: 'POST', redirect: 'manual', signal,
       headers: {'content-type': 'application/json'}, body: JSON.stringify({timestamp, payload,
         signature: base64(new Uint8Array(proof))})});
     if (response.status === 302 || response.status === 303) {
       const location = new URL(response.headers.get('location'));
-      if (location.origin !== 'https://script.googleusercontent.com') return empty(503);
+      if (location.origin !== 'https://script.googleusercontent.com') return false;
       response = await forward(location.href, {redirect: 'error', signal});
     }
-    if (!response.ok) return empty(503);
-    const result = await response.json();
-    return empty(result?.ok === true ? 200 : 503);
+    return response.ok && (await response.json())?.ok === true;
   } catch {
-    return empty(503);
+    return false;
   }
 }
 
-export default {fetch: (request, env) => handle(request, env)};
+export default {fetch: (request, env, ctx) => handle(request, env, fetch, ctx)};

@@ -227,7 +227,16 @@ profileFetch = (url, options) => {
   return {getResponseCode: () => 200,
     getContentText: () => JSON.stringify({userId: ownerId, displayName: '=テスト表示名'})};
 };
-processProductionInbox();
+const wakeup = {...productionEnvelope, payload: JSON.stringify({
+  kind: 'process_direct_receipts', destination: 'production-bot', eventIds: ['production-message'],
+})};
+const later = eventRow_({...textEvent, webhookEventId: 'production-unrelated',
+  source: {type: 'user', userId: ownerId}}, now, productionConfig);
+rows.push(later);
+check(!post({...wakeup, signature: 'a'.repeat(44)}) && profileCalls === 0, 'unsigned background request');
+check(post(wakeup) && post(wakeup) && rows[size + 1][COL['保存状態']] === '受信済み' && !rows[size + 1][COL['表示名']],
+  'background processing is scoped to the acknowledged event and is safe to repeat');
+rows.pop();
 check(profileCalls === 1 && rows[size][COL['表示名']] === '=テスト表示名' &&
   rows[size][COL['保存状態']] === '保存済み', 'direct display name and archive saved');
 check(lineDisplayName_(forwarded, 'mock-production') === '' && profileCalls === 1,

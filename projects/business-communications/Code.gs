@@ -107,7 +107,17 @@ function doPost(e) {
     if (!validEnvelope_(envelope, config.WORKER_SECRET, Date.now(), config.ENVIRONMENT === 'production' ? 'production.' : '')) return postResult_(false);
     const raw = Utilities.newBlob(Utilities.base64Decode(envelope.payload)).getDataAsString('UTF-8');
     const payload = JSON.parse(raw);
-    if (payload.destination !== config.botId || !Array.isArray(payload.events)) return postResult_(false);
+    if (payload.destination !== config.botId) return postResult_(false);
+    if (payload.kind === 'process_direct_receipts') {
+      const ids = payload.eventIds;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 20 ||
+          !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id))) return postResult_(false);
+      if (config.ENVIRONMENT === 'production') requireProductionStorage_(config);
+      receiverRoot_(config);
+      processReceiverInbox_(config, new Set(ids));
+      return postResult_(true);
+    }
+    if (!Array.isArray(payload.events)) return postResult_(false);
     const rows = payload.events.map(event => eventRow_(event, new Date(), config));
     if (config.ENVIRONMENT === 'production') requireProductionStorage_(config);
     if (rows.length) withLock_(() => appendEvents_(config.sheetId, rows));
@@ -330,8 +340,8 @@ function processProductionInbox() {
   processReceiverInbox_(config);
 }
 
-function processReceiverInbox_(config) {
-  processInbox_(config, row => attachment_(row, config.accessToken));
+function processReceiverInbox_(config, allowedIds = null) {
+  processInbox_(config, row => attachment_(row, config.accessToken), allowedIds);
 }
 
 const OCR_INBOX_FILE = 'ocr-inbox-test.json';

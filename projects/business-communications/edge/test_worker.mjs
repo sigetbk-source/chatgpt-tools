@@ -62,4 +62,33 @@ assert.equal((await handle(productionRequest(productionRaw), productionEnv, asyn
     signature(productionEnv.GAS_WORKER_SECRET, 'production.' + envelope.timestamp + '.' + envelope.payload));
   return Response.json({ok: true});
 })).status, 200);
+const directPayload = JSON.stringify({destination: productionEnv.LINE_PRODUCTION_BOT_ID, events: [
+  {webhookEventId: 'direct-event', source: {type: 'user'}},
+  {webhookEventId: 'group-event', source: {type: 'group'}},
+  {webhookEventId: 'direct-event', source: {type: 'user'}},
+]});
+const background = [];
+let release;
+let markStarted;
+const started = new Promise(resolve => { markStarted = resolve; });
+let receivedWakeup;
+const saved = await handle(productionRequest(directPayload), productionEnv, async (_url, options) => {
+  const proof = JSON.parse(options.body);
+  assert.equal(proof.signature, signature(productionEnv.GAS_WORKER_SECRET, 'production.' + proof.timestamp + '.' + proof.payload));
+  const content = JSON.parse(Buffer.from(proof.payload, 'base64').toString());
+  if (!content.kind) return Response.json({ok: true});
+  receivedWakeup = content;
+  return new Promise(resolve => { release = resolve; markStarted(); });
+}, {waitUntil(task) { background.push(task); }});
+assert.equal(saved.status, 200);
+assert.equal(background.length, 1);
+await Promise.race([started, background[0]]);
+assert.equal(typeof release, 'function');
+assert.deepEqual(receivedWakeup, {
+  kind: 'process_direct_receipts', destination: productionEnv.LINE_PRODUCTION_BOT_ID, eventIds: ['direct-event'],
+});
+release(Response.json({ok: false}));
+assert.equal(await background[0], false);
+assert.equal((await handle(productionRequest(directPayload), productionEnv, async () => Response.json({ok: false}),
+  {waitUntil() { throw new Error('background processing before durable save'); }})).status, 503);
 console.log('Edge relay tests passed');
