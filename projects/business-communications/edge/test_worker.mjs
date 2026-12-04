@@ -118,4 +118,25 @@ finishReceipt(new Response('<html><head><title>LINE_RECEIPT_COMMITTED_V1</title>
 assert.equal((await responsePromise).status, 200);
 assert.equal(await retainedTasks[0], true);
 assert.equal(requestCount, 2);
+const limitedIds = Array.from({length: 21}, (_, index) => 'direct-' + (index + 1));
+const limitedPayload = JSON.stringify({destination: productionEnv.LINE_PRODUCTION_BOT_ID, events: [
+  {webhookEventId: 'invalid id', source: {type: 'user'}},
+  ...limitedIds.map(webhookEventId => ({webhookEventId, source: {type: 'user'}})),
+]});
+const limitedRequests = [];
+const limitedTasks = [];
+const captureRequests = async (_url, options) => {
+  const proof = JSON.parse(options.body);
+  limitedRequests.push(JSON.parse(Buffer.from(proof.payload, 'base64').toString()));
+  return Response.json({ok: true});
+};
+assert.equal((await handle(productionRequest(limitedPayload), productionEnv, captureRequests,
+  {waitUntil(task) { limitedTasks.push(task); }})).status, 200);
+await Promise.all(limitedTasks);
+assert.deepEqual(limitedRequests[0], JSON.parse(limitedPayload));
+assert.deepEqual(limitedRequests[1].eventIds, limitedIds.slice(0, 20));
+assert.equal(limitedRequests.length, 2);
+limitedRequests.length = 0;
+assert.equal((await handle(productionRequest(limitedPayload), productionEnv, captureRequests)).status, 200);
+assert.deepEqual(limitedRequests, [JSON.parse(limitedPayload)]);
 console.log('Edge relay tests passed');

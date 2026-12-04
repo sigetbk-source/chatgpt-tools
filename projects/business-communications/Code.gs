@@ -494,12 +494,20 @@ function lineDisplayName_(row, token) {
     const response = UrlFetchApp.fetch('https://api.line.me/v2/bot/profile/' + userId, {
       headers: {Authorization: 'Bearer ' + token}, followRedirects: false, muteHttpExceptions: true,
     });
-    if (response.getResponseCode() !== 200) return '';
+    const status = response.getResponseCode();
+    if (status !== 200) {
+      console.warn('line_profile_http_error', status);
+      return '';
+    }
     const profile = JSON.parse(response.getContentText());
-    return profile.userId === userId && typeof profile.displayName === 'string' ? profile.displayName : '';
+    if (profile?.userId === userId && typeof profile.displayName === 'string' && profile.displayName) {
+      return profile.displayName;
+    }
+    console.warn('line_profile_invalid_response');
   } catch (_) {
-    return '';
+    console.warn('line_profile_request_failed');
   }
+  return '';
 }
 
 function attachment_(row, token) {

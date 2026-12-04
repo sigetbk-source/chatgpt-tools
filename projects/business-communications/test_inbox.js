@@ -246,8 +246,53 @@ check(lineDisplayName_(forwarded, 'mock-production') === '' && profileCalls === 
 const unavailable = eventRow_({...textEvent, webhookEventId: 'production-profile-unavailable',
   source: {type: 'user', userId: ownerId}}, now, productionConfig);
 rows.push(unavailable);
+const warnings = [];
+const console = {warn: (...args) => warnings.push(args)};
 profileFetch = () => { throw new Error('mock profile outage'); };
 processProductionInbox();
 check(rows[size + 1][COL['表示名']] === '' && rows[size + 1][COL['保存状態']] === '保存済み' &&
   rows[size + 1][COL['原文ファイルID']], 'profile outage must not stop archiving');
+
+const directRow = id => eventRow_({...textEvent, webhookEventId: id,
+  source: {type: 'user', userId: ownerId}}, now, productionConfig);
+rows.push(directRow('production-profile-http-error'));
+profileFetch = () => ({getResponseCode: () => 429, getContentText: () => { throw new Error('unexpected body read'); }});
+processProductionInbox();
+const httpFailure = rows.at(-1);
+check(httpFailure[COL['保存状態']] === '保存済み' && httpFailure[COL['表示名']] === '' &&
+  httpFailure[COL['原文ファイルID']] && !httpFailure[COL['エラー']], 'profile HTTP errors must not mark archiving failed');
+
+rows.push(directRow('production-profile-invalid'));
+profileFetch = () => ({getResponseCode: () => 200,
+  getContentText: () => JSON.stringify({userId: 'another-user', displayName: 'unexpected profile'})});
+processProductionInbox();
+check(rows.at(-1)[COL['表示名']] === '', 'profile for another sender must not be recorded');
+check(JSON.stringify(warnings) === JSON.stringify([
+  ['line_profile_request_failed'], ['line_profile_http_error', 429], ['line_profile_invalid_response'],
+]), 'profile warnings must exclude response content, exception details, and sender IDs');
+
+const overlap = 'production-overlap';
+rows.push(directRow(overlap));
+let overlappingLookups = 0;
+const filesBeforeOverlap = filesWritten;
+profileFetch = () => {
+  check(++overlappingLookups === 1, 'the cron must not claim a row already leased by the wakeup');
+  processProductionInbox();
+  return {getResponseCode: () => 200,
+    getContentText: () => JSON.stringify({userId: ownerId, displayName: '重複なし'})};
+};
+check(post({...wakeup, payload: JSON.stringify({
+  kind: 'process_direct_receipts', destination: 'production-bot', eventIds: [overlap],
+})}), 'wakeup must finish after the overlapping scheduled run');
+const completed = rows.at(-1);
+check(overlappingLookups === 1 && filesWritten === filesBeforeOverlap + 1 &&
+  completed[COL['表示名']] === '重複なし' && completed[COL['保存状態']] === '保存済み' &&
+  completed[COL['試行回数']] === 1, 'overlap must save exactly one original and commit one attempt');
+
+rows.push(directRow('production-deferred'));
+profileFetch = () => ({getResponseCode: () => 200,
+  getContentText: () => JSON.stringify({userId: ownerId, displayName: '定期処理'})});
+processProductionInbox();
+check(rows.at(-1)[COL['保存状態']] === '保存済み' && rows.at(-1)[COL['表示名']] === '定期処理',
+  'scheduled processing must handle a direct event that was not woken');
 print('Inbox tests passed');
