@@ -77,8 +77,7 @@ export async function handle(request, env, forward = fetch, ctx) {
 
   const signingKey = await key(env.GAS_WORKER_SECRET, 'sign');
   const audience = production ? 'production.' : '';
-  const stored = await relay(raw, env.GAS_WORKER_URL, signingKey, audience, forward, 7000);
-  if (!stored) return empty(503);
+  const receipt = relay(raw, env.GAS_WORKER_URL, signingKey, audience, forward, 12000);
 
   if (ctx?.waitUntil) {
     const ids = new Set();
@@ -92,10 +91,11 @@ export async function handle(request, env, forward = fetch, ctx) {
       const wakeup = utf8.encode(JSON.stringify({
         kind: 'process_direct_receipts', destination: botId, eventIds: [...ids],
       }));
-      ctx.waitUntil(relay(wakeup, env.GAS_WORKER_URL, signingKey, audience, forward, 20000));
+      ctx.waitUntil(receipt.then(stored =>
+        stored && relay(wakeup, env.GAS_WORKER_URL, signingKey, audience, forward, 15000)));
     }
   }
-  return empty(200);
+  return empty(await receipt ? 200 : 503);
 }
 
 async function relay(raw, gasUrl, signingKey, audience, forward, timeout) {
@@ -110,9 +110,13 @@ async function relay(raw, gasUrl, signingKey, audience, forward, timeout) {
     if (response.status === 302 || response.status === 303) {
       const location = new URL(response.headers.get('location'));
       if (location.origin !== 'https://script.googleusercontent.com') return false;
-      response = await forward(location.href, {redirect: 'error', signal});
+      response = await forward(location.href, {method: 'GET', redirect: 'manual', signal});
     }
-    return response.ok && (await response.json())?.ok === true;
+    if (!response.ok) return false;
+    if ((response.headers.get('content-type') || '').startsWith('text/html')) {
+      return /<title>LINE_RECEIPT_COMMITTED_V1<\/title>/i.test(await response.text());
+    }
+    return (await response.json())?.ok === true;
   } catch {
     return false;
   }

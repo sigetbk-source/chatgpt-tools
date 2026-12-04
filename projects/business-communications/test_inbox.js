@@ -44,6 +44,8 @@ const config = {ENVIRONMENT: 'test', TEST_ROOT_ID: 'root', TEST_BOT_ID: 'test-bo
 const MimeType = {PLAIN_TEXT: 'text/plain'};
 const DriveApp = {getFolderById: mockFolder, Access: {PRIVATE: 'private'}, getFileById: id =>
   [...folderContents.values()].flatMap(folder => [...folder.values()]).find(file => file.getId() === id)};
+const HtmlService = {createHtmlOutput: body => ({setTitle: title =>
+  ({ok: body === 'LINE_RECEIPT_COMMITTED_V1' && title === body})})};
 const ContentService = {createTextOutput: value => ({setMimeType: () => JSON.parse(value)}), MimeType: {JSON: 'json'}};
 let activeProperties = config;
 const Utilities = {

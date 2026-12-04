@@ -121,7 +121,7 @@ function doPost(e) {
     const rows = payload.events.map(event => eventRow_(event, new Date(), config));
     if (config.ENVIRONMENT === 'production') requireProductionStorage_(config);
     if (rows.length) withLock_(() => appendEvents_(config.sheetId, rows));
-    return postResult_(true);
+    return HtmlService.createHtmlOutput('LINE_RECEIPT_COMMITTED_V1').setTitle('LINE_RECEIPT_COMMITTED_V1');
   } catch (_) {
     return postResult_(false);
   }

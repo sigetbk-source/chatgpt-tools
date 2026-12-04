@@ -89,6 +89,33 @@ assert.deepEqual(receivedWakeup, {
 });
 release(Response.json({ok: false}));
 assert.equal(await background[0], false);
-assert.equal((await handle(productionRequest(directPayload), productionEnv, async () => Response.json({ok: false}),
-  {waitUntil() { throw new Error('background processing before durable save'); }})).status, 503);
+const rejectedBackground = [];
+let rejectedCalls = 0;
+assert.equal((await handle(productionRequest(directPayload), productionEnv, async () => {
+  rejectedCalls++;
+  return new Response('<title>Sign in</title>', {headers: {'content-type': 'text/html'}});
+}, {waitUntil(task) { rejectedBackground.push(task); }})).status, 503);
+assert.equal(await rejectedBackground[0], false);
+assert.equal(rejectedCalls, 1);
+
+let finishReceipt;
+let requestCount = 0;
+const retainedTasks = [];
+const responsePromise = handle(productionRequest(directPayload), productionEnv, async () => {
+  requestCount++;
+  if (requestCount === 1) return new Promise(resolve => { finishReceipt = resolve; });
+  return Response.json({ok: true});
+}, {waitUntil(task) { retainedTasks.push(task); }});
+const readyDeadline = Date.now() + 1500;
+while ((!finishReceipt || !retainedTasks.length) && Date.now() < readyDeadline) {
+  await new Promise(resolve => setImmediate(resolve));
+}
+assert.equal(retainedTasks.length, 1, 'retain the save even before the client receives its response');
+assert.equal(typeof finishReceipt, 'function');
+assert.equal(requestCount, 1);
+finishReceipt(new Response('<html><head><title>LINE_RECEIPT_COMMITTED_V1</title></head></html>',
+  {headers: {'content-type': 'text/html; charset=utf-8'}}));
+assert.equal((await responsePromise).status, 200);
+assert.equal(await retainedTasks[0], true);
+assert.equal(requestCount, 2);
 console.log('Edge relay tests passed');
