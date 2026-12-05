@@ -295,4 +295,30 @@ profileFetch = () => ({getResponseCode: () => 200,
 processProductionInbox();
 check(rows.at(-1)[COL['保存状態']] === '保存済み' && rows.at(-1)[COL['表示名']] === '定期処理',
   'scheduled processing must handle a direct event that was not woken');
+
+const interrupted = 'production-interrupted';
+rows.push(directRow(interrupted));
+const originalNow = Date.now;
+const filesBeforeRecovery = filesWritten;
+// Claim the row without finishing, as if the webhook execution stopped.
+const interruptedClaim = withLock_(() => claimInbox_('production-sheet', originalNow(), new Set([interrupted])));
+try {
+  Date.now = () => interruptedClaim.lease - 1;
+  processProductionInbox();
+  check(rows.at(-1)[COL['保存状態']] === '受信済み' && filesWritten === filesBeforeRecovery,
+    'the scheduled run must respect a live lease after the webhook disconnects');
+  Date.now = () => interruptedClaim.lease + 1;
+  processProductionInbox();
+  check(rows.at(-1)[COL['保存状態']] === '保存済み' && rows.at(-1)[COL['表示名']] === '定期処理' &&
+    rows.at(-1)[COL['試行回数']] === 1 && filesWritten === filesBeforeRecovery + 1,
+    'the scheduled run must recover the interrupted receipt once after lease expiry');
+  const recovered = JSON.stringify(rows.at(-1));
+  withLock_(() => finishInbox_(productionConfig, interruptedClaim, undefined, '', '旧処理'));
+  processProductionInbox();
+  check(JSON.stringify(rows.at(-1)) === recovered && filesWritten === filesBeforeRecovery + 1,
+    'an expired worker and later scheduled runs must leave the recovered receipt alone');
+} finally {
+  Date.now = originalNow;
+}
+
 print('Inbox tests passed');

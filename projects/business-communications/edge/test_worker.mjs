@@ -139,4 +139,42 @@ assert.equal(limitedRequests.length, 2);
 limitedRequests.length = 0;
 assert.equal((await handle(productionRequest(limitedPayload), productionEnv, captureRequests)).status, 200);
 assert.deepEqual(limitedRequests, [JSON.parse(limitedPayload)]);
+
+// Opt in to verify the configured timeout with a real clock.
+if (process.env.LINE_RECEIVER_CHECK_TIMEOUT === '1') {
+  const tasks = [];
+  let started;
+  let aborted;
+  let requests = 0;
+  const response = await handle(productionRequest(directPayload), productionEnv, async (_url, options) => {
+    requests++;
+    const envelope = JSON.parse(options.body);
+    const content = JSON.parse(Buffer.from(envelope.payload, 'base64').toString());
+    if (!content.kind) return Response.json({ok: true});
+    started = performance.now();
+    return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => {
+        aborted = performance.now();
+        reject(options.signal.reason);
+      }, {once: true});
+    });
+  }, {waitUntil(task) { tasks.push(task); }});
+  assert.equal(response.status, 200);
+  assert.equal(tasks.length, 1);
+  // AbortSignal's internal timer does not keep the Node process alive.
+  const guard = setTimeout(() => {}, 25000);
+  try {
+    assert.equal(await Promise.race([
+      tasks[0],
+      new Promise(resolve => setTimeout(() => resolve('deadline exceeded'), 21000).unref()),
+    ]), false);
+  } finally {
+    clearTimeout(guard);
+  }
+  const elapsed = aborted - started;
+  assert.ok(elapsed >= 14500 && elapsed < 19000, `unexpected wakeup timeout: ${elapsed} ms`);
+  assert.equal(requests, 2, 'timeout does not cause a second wakeup');
+  console.log(`Worker wakeup timeout: ${(elapsed / 1000).toFixed(3)} s, LINE response: ${response.status}`);
+}
+
 console.log('Edge relay tests passed');
