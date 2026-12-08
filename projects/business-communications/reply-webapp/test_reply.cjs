@@ -227,8 +227,7 @@ test('トークンは新規の有効な1対1受信のみ一時保管する', () 
   const rows = [['イベントID','環境','Bot ID','会話ID','期限ミリ秒','応答トークン'],
     ['old','test',bot,person,Date.now()-5000,'expired']];
   const ctx = vm.createContext({
-    Session: {getEffectiveUser: () => ({getEmail: () => email})},
-    DriveApp: {Access:{PRIVATE:'PRIVATE'}, getFileById: () => ({
+    DriveApp: {Access:{PRIVATE:'PRIVATE'}, getRootFolder: () => ({getOwner: () => ({getEmail: () => email})}), getFileById: () => ({
       getSharingAccess: () => 'PRIVATE', getOwner: () => ({getEmail: () => email}), getEditors: () => [], getViewers: () => []
     })},
     LockService: {getScriptLock: () => ({tryLock: () => true,releaseLock: () => {}})},

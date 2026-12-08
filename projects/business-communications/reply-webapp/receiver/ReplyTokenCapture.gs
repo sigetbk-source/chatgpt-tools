@@ -5,7 +5,7 @@ const REPLY_TOKEN_HEADER = ['イベントID', '環境', 'Bot ID', '会話ID', '�
 
 function privateReplyTokenSheet_(id) {
   const file = DriveApp.getFileById(id);
-  const owner = Session.getEffectiveUser().getEmail().toLowerCase();
+  const owner = DriveApp.getRootFolder().getOwner()?.getEmail().toLowerCase();
   if (!owner || file.getOwner()?.getEmail().toLowerCase() !== owner ||
       file.getSharingAccess() !== DriveApp.Access.PRIVATE ||
       file.getEditors().some(user => user.getEmail().toLowerCase() !== owner) || file.getViewers().length) {
