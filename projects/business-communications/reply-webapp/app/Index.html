@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <style>
+    :root{font:16px system-ui,sans-serif;color:#222d39;background:#edf1f4;--edge:#dce3e9;--muted:#586777;--sent:#d6efe9}
+    *{box-sizing:border-box}
+    body{margin:0;min-width:280px;height:100vh;height:100dvh;display:flex;flex-direction:column}
+    button,input,textarea{font:inherit;color:inherit}
+    button{cursor:pointer;border:1px solid #c7d1dc;border-radius:.65rem;background:#fff;padding:.5rem .8rem;min-height:42px}
+    button:disabled{cursor:default;opacity:.55}
+    button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #3a8277;outline-offset:2px}
+    h1,h2,p,ul{margin:0}
+    h1{font-size:1.06rem}
+    h2{font-size:1.08rem}
+    .topbar{height:3.5rem;flex-shrink:0;padding:0 1.35rem;background:#303950;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:1rem}
+    .topbar small{color:#e0e8f4}
+    .topbar-actions{display:flex;align-items:center;gap:.65rem}
+    .topbar-actions button{min-height:36px;padding:.3rem .7rem;color:#303950}
+    #record-status{padding:.4rem 1.2rem;background:#f3f6fa;color:#40526a;font-size:.85rem}
+    #record-status:empty{display:none}
+    .shell{display:grid;grid-template-columns:clamp(11rem,19vw,15rem) minmax(0,1fr);flex:1;min-height:0;width:100%;max-width:105rem;margin:0 auto;border-inline:1px solid var(--edge);background:#fff}
+    .sidebar,.chat,.conversation-details{min-width:0;min-height:0;display:flex;flex-direction:column}
+    .sidebar{border-right:1px solid var(--edge)}
+    .sidebar-top{padding:.8rem .7rem .6rem;border-bottom:1px solid var(--edge)}
+    .sidebar-top h2{margin-bottom:.55rem;font-size:.94rem}
+    input,textarea{width:100%;border:1px solid #c4cfda;border-radius:.6rem;padding:.6rem .7rem;background:#fff}
+    #search{min-height:42px;background:#f2f5f8}
+    #conversation-list{overflow:auto;flex:1}
+    .conversation{border:0;border-bottom:1px solid #edf0f4;border-radius:0;width:100%;padding:.65rem .65rem;text-align:left;display:grid;grid-template-columns:2rem minmax(0,1fr);align-items:center;gap:.5rem}
+    .conversation:hover{background:#f5f8fb}
+    .conversation[aria-current=true]{background:#e8eff6;box-shadow:inset .24rem 0 #427d75}
+    .conversation-heading{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem}
+    .conversation-name{font-size:.86rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .preview{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:.75rem;margin-top:.2rem}
+    .conversation .timestamp{font-size:.67rem}
+    .conversation .avatar{width:2rem;height:2rem;font-size:.8rem}
+    .timestamp,.bubble-meta{font-size:.75rem;color:var(--muted);white-space:nowrap}
+    .avatar{width:2.7rem;height:2.7rem;border-radius:50%;display:inline-grid;place-items:center;background:#e6edf8;color:#3b5070;font-weight:700;overflow:hidden;flex-shrink:0}
+    .avatar img{width:100%;height:100%;object-fit:cover}
+    #recipient-avatar:empty{display:none}
+    .chat-head{padding:.6rem 1.2rem;border-bottom:1px solid var(--edge);display:flex;align-items:center;gap:.65rem;min-height:3.85rem}
+    .chat-head .avatar{width:2rem;height:2rem;font-size:.8rem}
+    #recipient{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #status{padding:.4rem 1.2rem;background:#f3f6fa;color:#40526a;font-size:.85rem}
+    #status:empty{display:none}
+    .conversation-details{flex:1}
+    #timeline{padding:1.15rem clamp(.7rem,3vw,2.25rem);overflow:auto;list-style:none;flex:1;overscroll-behavior:contain}
+    .message-row{display:flex;align-items:flex-end;gap:.45rem;margin:.65rem 0}
+    .message-row.out{justify-content:flex-end}
+    .message-row.in .avatar{width:1.9rem;height:1.9rem;font-size:.78rem;align-self:flex-start}
+    .bubble-stack{max-width:min(76%,43rem);min-width:0}
+    .bubble{width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;padding:.55rem .8rem;border-radius:1rem;background:#edf1f5;line-height:1.55}
+    .out .bubble{margin-left:auto;background:var(--sent);border-bottom-right-radius:.35rem}
+    .in .bubble{border-top-left-radius:.35rem;text-align:left;border:0;min-height:0}
+    .active-message .bubble{box-shadow:inset 0 0 0 1px #92aaa8}
+    .message-menu-toggle{font-size:1rem;padding:0 .4rem;min-height:28px;border-color:transparent;color:var(--muted);background:transparent;opacity:.55}
+    .message-row:hover .message-menu-toggle,.message-menu-toggle:focus-visible,.message-menu-toggle[aria-expanded=true]{opacity:1;background:#edf1f5}
+    #message-menu{position:fixed;z-index:2;padding:.25rem;background:#fff;border:1px solid var(--edge);border-radius:.65rem;box-shadow:0 .25rem .85rem #1c273129;min-width:8rem}
+    #message-menu button{width:100%;border:0;text-align:left}
+    #message-menu button:hover{background:#edf1f5}
+    .bubble-meta{padding-bottom:.15rem}
+    .bubble-meta span{display:block}
+    .out .bubble-meta{text-align:right}
+    .actions{display:flex;gap:.45rem;flex-wrap:wrap}
+    .bubble-stack .actions{margin:.35rem 0}
+    .bubble-stack .actions button{font-size:.8rem}
+    #composer{border-top:1px solid var(--edge);padding:.7rem 1.2rem max(.75rem,env(safe-area-inset-bottom));background:#fff}
+    #composer textarea{display:block;min-height:64px;max-height:24vh;resize:vertical}
+    #reply-to{display:block;min-height:1.05rem;color:var(--muted);font-size:.8rem;margin-bottom:.3rem}
+    #quote-strip,#attached{display:flex;align-items:center;gap:.5rem;margin-bottom:.45rem}
+    #quote-strip small,#attached small{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #quote-strip button,#attached button{min-height:30px;padding:0 .5rem}
+    .sent-attachment{display:block;color:#214f49;margin-top:.3rem;overflow-wrap:anywhere}
+    .sent-attachment img{display:block;max-width:100%;max-height:16rem;border-radius:.6rem}
+    .received-attachment{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem;align-items:center;
+      max-width:27rem;padding:.65rem .8rem;background:#edf1f5;border:1px solid #dce3e9;border-radius:.65rem}
+    .received-attachment strong{overflow-wrap:anywhere}
+    .received-attachment small{color:var(--muted)}
+    .received-file-actions{display:flex;flex-wrap:wrap;gap:.25rem .85rem;align-items:center}
+    .received-file-actions a,.received-file-actions button{color:#28514e;font:inherit;text-decoration:underline;
+      padding:.35rem 0;min-height:30px;border:0;background:transparent}
+    .quoted-text{display:block;border-left:2px solid #79a69e;color:#405a57;margin-bottom:.25rem;padding-left:.45rem;font-size:.81rem}
+    .keyboard-hint{display:block;font-size:.75rem;color:var(--muted);margin-top:.3rem}
+    .composer-actions{justify-content:space-between;align-items:center;margin-top:.5rem}
+    button.primary{color:white;background:#28514e;border-color:#28514e;min-width:6rem}
+    button.subtle{min-height:40px;font-size:.83rem;border-color:transparent;background:#f2f5f8}
+    .empty{padding:1.1rem;color:var(--muted)}
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+    #mobile-back,[hidden]{display:none!important}
+    @media(max-width:720px){
+      .shell{display:flex;flex-direction:column;border:0}
+      .sidebar,.chat{flex:1;border:0}
+      .shell:not(.open) .chat{display:none}
+      .shell.open .sidebar{display:none}
+      .shell.open #mobile-back{display:inline-flex!important}
+      .topbar,.chat-head,#composer{padding-left:.75rem;padding-right:.75rem}
+      #timeline{padding-inline:.6rem}
+      .bubble-stack{max-width:66%}
+      .bubble-meta{font-size:.68rem}
+      .keyboard-hint{display:none}
+      .message-menu-toggle{min-width:32px;min-height:36px}
+      button.subtle{min-height:44px}
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar"><h1>業務連絡の返信</h1><div class="topbar-actions">
+    <small id="environment"></small><button id="record-history" type="button">記録</button>
+  </div></header>
+  <p id="record-status" role="status" aria-live="polite"></p>
+  <main class="shell" id="shell">
+    <aside class="sidebar" aria-labelledby="conversations-title">
+      <div class="sidebar-top">
+        <h2 id="conversations-title">会話一覧</h2>
+        <label class="sr-only" for="search">表示名・本文で検索</label>
+        <input id="search" type="search" autocomplete="off" placeholder="相手やメッセージを検索">
+      </div>
+      <div id="conversation-list"></div>
+    </aside>
+    <section class="chat" id="details" aria-labelledby="recipient">
+      <header class="chat-head">
+        <button id="mobile-back" class="subtle" type="button">‹ 一覧</button>
+        <span id="recipient-avatar"></span>
+        <h2 id="recipient">返信する相手を選択</h2>
+        <button id="reload" class="subtle" type="button">更新</button>
+      </header>
+      <p id="status" role="status" aria-live="polite">読み込み中…</p>
+      <div class="conversation-details" id="conversation-details" hidden>
+        <ul id="timeline" aria-label="会話履歴"></ul>
+        <form id="composer">
+          <div id="quote-strip" hidden><small id="reply-to"></small><button id="clear-quote" type="button" aria-label="リプライを解除">×</button></div>
+          <div id="attached" hidden><small id="attached-name"></small><button id="remove-attachment" type="button" aria-label="添付を外す">×</button></div>
+          <input id="attachment-input" type="file" hidden>
+          <label class="sr-only" for="message">返信本文</label>
+          <textarea id="message" placeholder="メッセージを入力" maxlength="5000" required></textarea>
+          <small class="keyboard-hint">Returnで改行 · ⌘Returnで送信</small>
+          <div class="actions composer-actions">
+            <button id="attach" class="subtle" type="button" aria-label="ファイルや画像を添付">📎 添付</button>
+            <button class="primary" id="send" type="submit">送信</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+  <div id="message-menu" hidden><button id="quote-message" type="button">リプライ</button></div>
+  <script>
+    const $ = id => document.getElementById(id);
+    const date = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
+    let model = {}, selected = '', draftId = '', locked = false, loading = false;
+    let quoteSelected = false, attached = null, menuTarget = null;
+    const say = message => { $('status').textContent = message; };
+    const format = iso => iso ? date.format(new Date(iso)) : '';
+    const call = (name, ...args) => new Promise((resolve,reject) =>
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[name](...args));
+
+    const avatars = new Map(), avatarQueue = new Set();
+    let fetchingAvatars = false;
+    const avatarObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) avatarQueue.add(entry.target.dataset.avatar);
+      }
+      loadAvatars();
+    }, {root:$('conversation-list')});
+
+    function paintAvatar(node) {
+      const url = avatars.get(node.dataset.avatar);
+      if (!url || node.firstElementChild) return;
+      const image = new Image();
+      image.alt = '';
+      image.referrerPolicy = 'no-referrer';
+      image.onerror = () => { node.textContent = node.dataset.initial; };
+      image.src = url;
+      node.replaceChildren(image);
+    }
+
+    function avatar(id, label, observe = false) {
+      const node = document.createElement('span');
+      node.className = 'avatar';
+      node.dataset.avatar = id;
+      node.dataset.initial = Array.from(label.trim())[0] || '・';
+      node.textContent = node.dataset.initial;
+      node.setAttribute('aria-hidden','true');
+      paintAvatar(node);
+      if (observe && !avatars.has(id)) avatarObserver.observe(node);
+      return node;
+    }
+
+    async function loadAvatars() {
+      if (fetchingAvatars) return;
+      for (const id of avatarQueue) if (avatars.has(id)) avatarQueue.delete(id);
+      const ids = Array.from(avatarQueue).slice(0,6);
+      if (!ids.length) return;
+      ids.forEach(id => avatarQueue.delete(id));
+      fetchingAvatars = true;
+      try {
+        const response = await call('getReplyAvatars', ids);
+        for (const id of ids) avatars.set(id, response[id] || '');
+        document.querySelectorAll('[data-avatar]').forEach(paintAvatar);
+      } catch (_) {
+        for (const id of ids) avatars.set(id, '');
+      } finally {
+        fetchingAvatars = false;
+        if (avatarQueue.size) loadAvatars();
+      }
+    }
+
+    function renderList() {
+      const term = $('search').value.trim().toLowerCase();
+      const list = $('conversation-list');
+      avatarObserver.disconnect();
+      list.replaceChildren();
+      for (const item of model.conversations || []) {
+        if (!(item.label + ' ' + item.preview).toLowerCase().includes(term)) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'conversation';
+        button.setAttribute('aria-current', String(item.id === (model.active?.latestId || selected)));
+        const summary = document.createElement('span');
+        const heading = document.createElement('span');
+        heading.className = 'conversation-heading';
+        const name = document.createElement('span');
+        name.className = 'conversation-name';
+        name.textContent = item.label;
+        const time = document.createElement('time');
+        time.className = 'timestamp';
+        time.dateTime = item.at;
+        time.textContent = format(item.at);
+        heading.append(name, time);
+        const preview = document.createElement('small');
+        preview.className = 'preview';
+        preview.textContent = item.preview;
+        summary.append(heading, preview);
+        button.append(avatar(item.id, item.label, true), summary);
+        button.onclick = () => selectReceipt(item.id, true);
+        list.append(button);
+      }
+      if (!list.childElementCount) {
+        const empty = document.createElement('p');
+        empty.className = 'empty';
+        empty.textContent = '該当する受信履歴はありません。';
+        list.append(empty);
+      }
+    }
+
+    function updateControls() {
+      const busy = locked || loading;
+      const ready = model.active?.id === selected;
+      $('send').disabled = busy || !ready || !model.enabled || !!model.active?.unresolved;
+      $('reload').disabled = busy;
+      $('message').readOnly = busy;
+      $('attach').disabled = busy || !ready || !model.attachments;
+      $('attach').title = model.attachments ? '' : '添付の保管先が未設定です';
+    }
+
+    function closeMenu(restoreFocus = false) {
+      $('message-menu').hidden = true;
+      menuTarget?.button.setAttribute('aria-expanded','false');
+      if (restoreFocus) menuTarget?.button.focus();
+      menuTarget = null;
+    }
+
+    function showMenu(id, button, x, y) {
+      closeMenu();
+      if (loading || locked) return;
+      const menu = $('message-menu');
+      menuTarget = {id, button};
+      button.setAttribute('aria-expanded','true');
+      menu.hidden = false;
+      menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+      $('quote-message').focus({preventScroll:true});
+    }
+
+    function menuButton(id, row) {
+      const button = document.createElement('button');
+      button.className = 'message-menu-toggle';
+      button.type = 'button';
+      button.textContent = '…';
+      button.setAttribute('aria-label','メッセージの操作');
+      button.setAttribute('aria-expanded','false');
+      button.setAttribute('aria-controls','message-menu');
+      button.onclick = () => {
+        if (menuTarget?.button === button) { closeMenu(true); return; }
+        const rect = button.getBoundingClientRect();
+        showMenu(id, button, rect.left, rect.bottom + 3);
+      };
+      row.oncontextmenu = event => {
+        event.preventDefault();
+        showMenu(id, button, event.clientX, event.clientY);
+      };
+      return button;
+    }
+
+    function renderAttachment(item, stack) {
+      if (!item.attachment) return;
+      const {name, url, kind} = item.attachment;
+      const available = /^(https:\/\/|blob:)/.test(url || '');
+      if (kind === 'received') {
+        const card = document.createElement('div');
+        card.className = 'received-attachment';
+        const title = document.createElement('strong');
+        title.textContent = name;
+        const detail = document.createElement('small');
+        detail.textContent = item.attachment.state || (available ? '保存済み' : '保存先を確認中');
+        card.append(title,detail);
+        if (available) {
+          const actions = document.createElement('div');
+          actions.className = 'received-file-actions';
+          const open = document.createElement('a');
+          open.href = url;
+          open.target = '_blank';
+          open.rel = 'noopener noreferrer';
+          open.textContent = 'ブラウザで開く';
+          actions.append(open);
+          const desktop = document.createElement('a');
+          desktop.href = url;
+          desktop.target = '_blank';
+          desktop.rel = 'noopener noreferrer';
+          desktop.textContent = 'アプリで開く';
+          desktop.title = 'Driveの「アプリで開く」から既定アプリを選びます';
+          desktop.onclick = event => {
+            detail.textContent = url.startsWith('blob:') ? '見本です。本番ではDriveの「アプリで開く」で既定アプリを選びます。' :
+              'Driveの「アプリで開く」で既定アプリを選びます。';
+            if (url.startsWith('blob:')) event.preventDefault();
+          };
+          actions.append(desktop);
+          if (item.attachment.downloadUrl) {
+            const download = document.createElement('a');
+            download.href = item.attachment.downloadUrl;
+            download.download = name;
+            download.textContent = 'ダウンロード';
+            actions.append(download);
+          } else if (item.attachment.downloadable) {
+            const download = document.createElement('button');
+            download.type = 'button';
+            download.textContent = 'ダウンロード';
+            download.onclick = () => downloadReceivedFile(item.id, download, detail);
+            actions.append(download);
+          }
+          card.append(actions);
+        }
+        stack.append(card);
+        return;
+      }
+      const link = document.createElement(available ? 'a' : 'small');
+      link.className = 'sent-attachment';
+      link.textContent = '添付 · ' + name;
+      if (available) {
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        if (kind === 'image') {
+          const image = new Image();
+          image.alt = name;
+          image.loading = 'lazy';
+          image.referrerPolicy = 'no-referrer';
+          image.onload = () => link.replaceChildren(image);
+          image.src = url;
+        }
+      }
+      stack.append(link);
+    }
+
+    async function downloadReceivedFile(receipt, button, detail) {
+      button.disabled = true;
+      const tab = window.open('', '_blank');
+      if (tab) tab.opener = null;
+      try {
+        const url = await call('getReplyAttachmentDownload', receipt);
+        if (tab && !tab.closed) {
+          tab.location.replace(url);
+        } else {
+          const link = document.createElement('a');
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'ダウンロードを開始';
+          button.replaceWith(link);
+          link.focus();
+        }
+      } catch (error) {
+        if (tab && !tab.closed) tab.close();
+        detail.textContent = error.message || 'ダウンロード先を取得できませんでした。';
+      } finally { button.disabled = false; }
+    }
+
+    function paintDraft() {
+      const target = quoteSelected && model.active?.timeline.find(item => item.direction === 'in' && item.id === selected);
+      $('quote-strip').hidden = !target;
+      $('reply-to').textContent = target ? 'リプライ · ' + (target.text || target.attachment?.name || '').slice(0, 100) : '';
+      $('attached').hidden = !attached;
+      $('attached-name').textContent = attached ? (attached.kind === 'image' ? '画像 · ' : 'ファイル · ') + attached.file.name : '';
+      $('message').required = !attached;
+    }
+
+    function resetAttachment() {
+      attached = null;
+      $('attachment-input').value = '';
+      draftId = '';
+      paintDraft();
+    }
+
+    function asBase64(blob) {
+      return new Promise((resolve,reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(Error('添付ファイルを読み込めませんでした。'));
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function prepareAttachment() {
+      const {file, kind} = attached;
+      let blob = file;
+      if (kind === 'image') {
+        const source = URL.createObjectURL(file);
+        try {
+          const image = new Image();
+          image.src = source;
+          await image.decode();
+          const ratio = Math.min(1, 1440 / Math.max(image.naturalWidth,image.naturalHeight));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+          canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+          const context = canvas.getContext('2d');
+          context.fillStyle = '#fff';
+          context.fillRect(0,0,canvas.width,canvas.height);
+          context.drawImage(image,0,0,canvas.width,canvas.height);
+          for (const quality of [.86,.72,.56]) {
+            blob = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
+            if (blob && blob.size <= 900000) break;
+          }
+          if (!blob || blob.size > 900000) throw Error('画像の容量を小さくしてから添付してください。');
+        } finally { URL.revokeObjectURL(source); }
+      }
+      return {name:file.name, kind, share:true, content:await asBase64(blob)};
+    }
+
+    function render() {
+      closeMenu();
+      renderList();
+      $('environment').textContent = model.env === 'test' ? 'テスト専用' : model.env === 'production' ? '本番' : '';
+      const active = model.active;
+      $('conversation-details').hidden = !active;
+      $('recipient').textContent = active?.label || '返信する相手を選択';
+      $('recipient-avatar').replaceChildren();
+      if (!active) return;
+      const avatarId = active.latestId || active.id;
+      $('recipient-avatar').append(avatar(avatarId, active.label));
+      avatarQueue.add(avatarId);
+      loadAvatars();
+      const timeline = $('timeline');
+      timeline.replaceChildren();
+      for (const item of active.timeline) {
+        const row = document.createElement('li');
+        const incoming = item.direction === 'in';
+        row.className = 'message-row ' + item.direction + (incoming && item.id === selected ? ' active-message' : '');
+        const stack = document.createElement('div');
+        stack.className = 'bubble-stack';
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        if (item.quoteText) {
+          const quoted = document.createElement('small');
+          quoted.className = 'quoted-text';
+          quoted.textContent = item.quoteText;
+          bubble.append(quoted);
+        }
+        bubble.append(document.createTextNode(item.text));
+        if (incoming) row.append(avatar(avatarId, active.label));
+        if (item.text) stack.append(bubble);
+        renderAttachment(item, stack);
+        const meta = document.createElement('small');
+        meta.className = 'bubble-meta';
+        for (const part of [incoming ? '' : item.state === 'API受付成功' ? 'LINE受付済み' : item.state, format(item.at)]) {
+          if (!part) continue;
+          const line = document.createElement('span');
+          line.textContent = part;
+          meta.append(line);
+        }
+        if (item.method) meta.title = item.method;
+        if (['処理中','結果不明'].includes(item.state)) {
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          for (const [decision, title] of [['sent','LINEで送信を確認'],['unsent','LINEで未送信を確認']]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = title;
+            button.onclick = () => resolveState(item.id, decision, title);
+            actions.append(button);
+          }
+          stack.append(actions);
+        }
+        if (!incoming) row.append(meta);
+        row.append(stack);
+        if (incoming) row.append(meta);
+        if (incoming) row.append(menuButton(item.id,row));
+        timeline.append(row);
+      }
+      paintDraft();
+      timeline.scrollTop = timeline.scrollHeight;
+    }
+
+    async function refresh(status = '', background = false) {
+      if (loading) return;
+      loading = true;
+      if (!background) {
+        updateControls();
+        say('読み込み中…');
+      }
+      try {
+        const next = await call('getReplyInbox', selected);
+        const changed = !background || JSON.stringify(next) !== JSON.stringify(model);
+        model = next;
+        if (changed) render();
+        if (!background) say(status || (model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
+          model.enabled ? '' : '送信停止中。会話履歴を確認できます。'));
+      } catch (error) {
+        if (!background) say(error.message || '履歴を読み込めませんでした。');
+      } finally {
+        loading = false;
+        updateControls();
+      }
+    }
+
+    function selectReceipt(id, focus = false, quote = false) {
+      if (locked || loading) return;
+      const same = model.active?.latestId === id || model.active?.timeline.some(item => item.direction === 'in' && item.id === id);
+      if (!same && ($('message').value.trim() || attached) && !confirm('入力中の返信を破棄して相手を変えますか？')) return;
+      if (!same) {
+        $('message').value = '';
+        resetAttachment();
+      }
+      if (selected !== id || quoteSelected !== quote) draftId = '';
+      quoteSelected = quote;
+      selected = id;
+      $('shell').classList.add('open');
+      refresh().then(() => {
+        if (focus && !navigator.maxTouchPoints) $('message').focus();
+      });
+    }
+
+    $('message').oninput = () => { draftId = ''; };
+    $('search').oninput = renderList;
+    $('quote-message').onclick = () => {
+      const id = menuTarget?.id;
+      closeMenu();
+      if (id) selectReceipt(id,true,true);
+    };
+    $('clear-quote').onclick = () => selectReceipt(model.active.latestId);
+    document.addEventListener('click', event => {
+      if (!event.target.closest('#message-menu,.message-menu-toggle')) closeMenu();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') closeMenu(true);
+    });
+    $('timeline').addEventListener('scroll', () => closeMenu());
+    $('attach').onclick = () => $('attachment-input').click();
+    $('remove-attachment').onclick = resetAttachment;
+    $('attachment-input').onchange = () => {
+      const file = $('attachment-input').files[0];
+      if (!file) return;
+      if (!file.size || file.size > 10000000 || file.name.length > 120) {
+        resetAttachment();
+        say('添付は10 MB以下、ファイル名は120文字以下にしてください。');
+        return;
+      }
+      attached = {file,kind:/^image\/(jpeg|png|webp|gif)$/.test(file.type) ? 'image' : 'file'};
+      draftId = '';
+      paintDraft();
+    };
+    $('mobile-back').onclick = () => {
+      $('message').blur();
+      $('shell').classList.remove('open');
+    };
+    $('reload').onclick = () => refresh();
+    $('record-history').onclick = async () => {
+      const button = $('record-history');
+      const status = $('record-status');
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = '台帳に記録中…';
+      try {
+        const result = await call('recordReplyHistory');
+        const ignored = result.unmatched ? '・相手や日時を確認できない行 ' + result.unmatched + '件' : '';
+        status.textContent = result.newRows + '件を台帳に記録しました。重複 ' + result.duplicates + '件' + ignored;
+        refresh();
+      } catch (error) {
+        status.textContent = error.message || '台帳に記録できませんでした。';
+      } finally { button.disabled = false; }
+    };
+    async function resolveState(id, decision, title) {
+      if (locked || loading || !confirm(title + 'した結果を台帳へ記録しますか？')) return;
+      locked = true;
+      updateControls();
+      try {
+        await call('resolveReply', id, decision);
+        await refresh('確認結果を記録しました。');
+      } catch (error) { say(error.message || '記録できませんでした。'); }
+      finally { locked = false; updateControls(); }
+    }
+
+    async function submit() {
+      if (locked || loading || model.active?.id !== selected || !$('message').reportValidity()) return;
+      if (!model.enabled || model.active.unresolved) return;
+      const target = model.active.label;
+      const shareNotice = attached ? '\n添付は、リンクを知っている人が30日間開ける形式で送ります。' : '';
+      if (!confirm(target + ' に送信します。無料の応答ができない場合は月間枠を使います。' + shareNotice)) return;
+      const text = $('message').value;
+      const id = draftId ||= crypto.randomUUID();
+      locked = true;
+      updateControls();
+      say('LINEへの送信を確認中…');
+      try {
+        const attachment = attached ? await prepareAttachment() : null;
+        const result = await call('submitReply', {id, receipt:selected, revision:model.active.revision, text, mode:'send', attachment, quote:quoteSelected});
+        if (result.state === 'API受付成功') {
+          $('message').value = '';
+          quoteSelected = false;
+          selected = model.active.latestId;
+          resetAttachment();
+        } else if (['月間上限','送信失敗','添付失敗'].includes(result.state)) {
+          draftId = '';
+        }
+        const labels = {'API受付成功':'LINEが送信を受け付け、台帳に記録しました。',
+          月間上限:'今月の配信枠に達しました。公式LINEの管理画面やアプリからは返信できます。',
+          送信失敗:'LINEが送信を受け付けませんでした。', 添付失敗:'添付を保存できなかったため、LINEには送信していません。',
+          結果不明:'送信結果が不明です。LINE側の履歴を確認してください。',
+          処理中:'送信処理の結果が確定していません。LINE側の履歴を確認してください。'};
+        await refresh(labels[result.state] || result.state);
+      } catch (error) {
+        await refresh(error.message || '結果を確認できません。台帳とLINEの履歴を確認してください。');
+      } finally {
+        locked = false;
+        updateControls();
+      }
+    }
+    $('composer').onsubmit = event => { event.preventDefault(); submit(); };
+    $('message').addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || !event.metaKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat && !$('send').disabled) $('composer').requestSubmit();
+    });
+    refresh();
+    setInterval(() => {
+      if (!document.hidden && !locked && !$('message').value.trim()) refresh('', true);
+    }, 15000);
+  </script>
+</body>
+</html>
