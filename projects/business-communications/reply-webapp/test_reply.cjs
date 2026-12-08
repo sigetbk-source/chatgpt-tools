@@ -250,3 +250,27 @@ test('トークンは新規の有効な1対1受信のみ一時保管する', () 
 test('Chromeに渡す画面のスクリプトを構文解析できる', () => {
   assert.doesNotThrow(() => new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]));
 });
+
+test('返信の確認ダイアログは送信とキャンセルを区別する', async () => {
+  let close;
+  const message = {};
+  const dialog = {
+    open: false,
+    addEventListener: (event, callback) => { assert.equal(event, 'close'); close = callback; },
+    showModal: () => { dialog.open = true; }
+  };
+  const context = vm.createContext({$: id => id === 'send-confirmation' ? dialog : message});
+  vm.runInContext(html.split('    function confirmReplySend(message) {')[1].split('    async function submit() {')[0]
+    .replace(/^/, 'function confirmReplySend(message) {'), context);
+  const canceled = context.confirmReplySend('本人宛て');
+  assert.equal(message.textContent, '本人宛て');
+  assert.equal(await context.confirmReplySend('重複'), false);
+  dialog.open = false;
+  close();
+  assert.equal(await canceled, false);
+  const confirmed = context.confirmReplySend('本人宛て');
+  dialog.returnValue = 'send';
+  dialog.open = false;
+  close();
+  assert.equal(await confirmed, true);
+});

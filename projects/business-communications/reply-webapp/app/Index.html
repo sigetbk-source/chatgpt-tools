@@ -17,6 +17,10 @@
     .topbar small{color:#e0e8f4}
     .topbar-actions{display:flex;align-items:center;gap:.65rem}
     .topbar-actions button{min-height:36px;padding:.3rem .7rem;color:#303950}
+    #send-confirmation{width:min(28rem,calc(100% - 1.5rem));border:1px solid var(--edge);border-radius:.8rem;padding:1.1rem;color:inherit}
+    #send-confirmation::backdrop{background:#26344260}
+    #send-confirmation-text{white-space:pre-line;margin:.6rem 0 1rem}
+    #send-confirmation .actions{justify-content:flex-end}
     #record-status{padding:.4rem 1.2rem;background:#f3f6fa;color:#40526a;font-size:.85rem}
     #record-status:empty{display:none}
     .shell{display:grid;grid-template-columns:clamp(11rem,19vw,15rem) minmax(0,1fr);flex:1;min-height:0;width:100%;max-width:105rem;margin:0 auto;border-inline:1px solid var(--edge);background:#fff}
@@ -144,6 +148,16 @@
     </section>
   </main>
   <div id="message-menu" hidden><button id="quote-message" type="button">リプライ</button></div>
+  <dialog id="send-confirmation" aria-labelledby="send-confirmation-title" aria-describedby="send-confirmation-text">
+    <form method="dialog">
+      <h2 id="send-confirmation-title">送信の確認</h2>
+      <p id="send-confirmation-text"></p>
+      <div class="actions">
+        <button type="submit" value="cancel" autofocus>キャンセル</button>
+        <button type="submit" value="send" class="primary">送信する</button>
+      </div>
+    </form>
+  </dialog>
   <script>
     const $ = id => document.getElementById(id);
     const date = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
@@ -600,12 +614,23 @@
       finally { locked = false; updateControls(); }
     }
 
+    function confirmReplySend(message) {
+      const dialog = $('send-confirmation');
+      if (dialog.open) return Promise.resolve(false);
+      $('send-confirmation-text').textContent = message;
+      dialog.returnValue = 'cancel';
+      return new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'send'), {once:true});
+        dialog.showModal();
+      });
+    }
+
     async function submit() {
       if (locked || loading || model.active?.id !== selected || !$('message').reportValidity()) return;
       if (!model.enabled || model.active.unresolved) return;
       const target = model.active.label;
       const shareNotice = attached ? '\n添付は、リンクを知っている人が30日間開ける形式で送ります。' : '';
-      if (!confirm(target + ' に送信します。無料の応答ができない場合は月間枠を使います。' + shareNotice)) return;
+      if (!(await confirmReplySend(target + ' に送信します。無料の応答ができない場合は月間枠を使います。' + shareNotice))) return;
       const text = $('message').value;
       const id = draftId ||= crypto.randomUUID();
       locked = true;
