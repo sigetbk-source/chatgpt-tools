@@ -28,7 +28,7 @@ function pruneReplyTokenSheet_(sheet, now) {
       continue;
     }
     const end = index;
-    while (index >= 0 && Number(expiry[index][0]) <= now) index--;
+    while (index >= 0 && !(Number(expiry[index][0]) > now)) index--;
     sheet.deleteRows(index + 3, end - index);
   }
   SpreadsheetApp.flush();
@@ -54,23 +54,17 @@ function captureReplyTokens_(config, payload) {
     }
   }
   if (!rows.length) return;
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(100)) return;
-  try {
-    const sheet = privateReplyTokenSheet_(id);
-    pruneReplyTokenSheet_(sheet, Date.now());
-    const liveRows = rows.filter(row => row[4] > Date.now());
-    if (liveRows.length) Sheets.Spreadsheets.Values.append({values: liveRows}, id, "'" + REPLY_TOKEN_TAB + "'!A:F",
-      {valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS'});
-  } finally {
-    lock.releaseLock();
-  }
+  privateReplyTokenSheet_(id);
+  const liveRows = rows.filter(row => row[4] > Date.now());
+  // Sheets appends atomically. Cleanup only removes expired rows from its initial snapshot.
+  if (liveRows.length) Sheets.Spreadsheets.Values.append({values: liveRows}, id, "'" + REPLY_TOKEN_TAB + "'!A:F",
+    {valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS'});
 }
 
 function purgeExpiredReplyTokens() {
   const id = PropertiesService.getScriptProperties().getProperty('REPLY_TOKEN_SHEET_ID');
   if (!id) return;
-  const lock = LockService.getScriptLock();
+  const lock = LockService.getUserLock();
   if (!lock.tryLock(100)) return;
   try {
     pruneReplyTokenSheet_(privateReplyTokenSheet_(id), Date.now());

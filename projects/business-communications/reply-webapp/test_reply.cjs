@@ -225,17 +225,23 @@ test('リプライは一致する原文の引用トークンをLINEにだけ渡�
 test('トークンは新規の有効な1対1受信のみ一時保管する', () => {
   const stored = [];
   const rows = [['イベントID','環境','Bot ID','会話ID','期限ミリ秒','応答トークン'],
-    ['old','test',bot,person,Date.now()-5000,'expired']];
+    ['old','test',bot,person,Date.now()-5000,'expired'],
+    ['invalid','test',bot,person,'invalid','expired']];
   const ctx = vm.createContext({
     DriveApp: {Access:{PRIVATE:'PRIVATE'}, getRootFolder: () => ({getOwner: () => ({getEmail: () => email})}), getFileById: () => ({
       getSharingAccess: () => 'PRIVATE', getOwner: () => ({getEmail: () => email}), getEditors: () => [], getViewers: () => []
     })},
-    LockService: {getScriptLock: () => ({tryLock: () => true,releaseLock: () => {}})},
+    LockService: {getScriptLock: () => ({tryLock: () => false}),
+      getUserLock: () => ({tryLock: () => true,releaseLock: () => {}})},
+    PropertiesService: {getScriptProperties: () => ({getProperty: () => 'tokens'})},
     SpreadsheetApp: {flush: () => {}, openById: () => ({getSheetByName: () => ({
       getLastRow: () => rows.length, getRange: (row) => ({getValues:() => row === 1 ? [rows[0]] : rows.slice(1).map(r=>[r[4]])}),
       deleteRows: (start,count) => rows.splice(start-1,count)
     })})},
-    Sheets: {Spreadsheets:{Values:{append: body => stored.push(...body.values)}}}
+    Sheets: {Spreadsheets:{Values:{append: body => {
+      stored.push(...body.values);
+      rows.push(...body.values);
+    }}}}
   });
   vm.runInContext(capture,ctx);
   const event = {type:'message',mode:'active',timestamp:Date.now(),webhookEventId:'event1',source:{type:'user',userId:person},replyToken:'shortToken'};
@@ -243,7 +249,9 @@ test('トークンは新規の有効な1対1受信のみ一時保管する', () 
     {destination:bot,events:[event,{...event,webhookEventId:'event2',deliveryContext:{isRedelivery:true}}]});
   assert.equal(stored.length,1);
   assert.equal(stored[0][0],'event1');
-  assert.equal(rows.length,1);
+  assert.equal(rows.length,4);
+  ctx.purgeExpiredReplyTokens();
+  assert.deepEqual(rows.slice(1).map(row => row[0]), ['event1']);
 });
 
 test('Chromeに渡す画面のスクリプトを構文解析できる', () => {
