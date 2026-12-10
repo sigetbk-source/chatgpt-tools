@@ -223,7 +223,7 @@ function replyRequest_(config, path, payload, retryKey) {
 
 function replyAvatarUrl_(config, user) {
   const cache = CacheService.getScriptCache();
-  const key = 'reply-profile:' + config.bot + ':' + user;
+  const key = 'reply-profile:v2:' + config.bot + ':' + user;
   const cached = cache.get(key);
   if (cached !== null) return cached;
   const response = replyRequest_(config, 'profile/' + user);
@@ -232,7 +232,7 @@ function replyAvatarUrl_(config, user) {
     return '';
   }
   const url = String(response.body.pictureUrl || '');
-  const avatar = /^https:\/\/profile\.line-scdn\.net\/[A-Za-z0-9/_-]{1,700}$/.test(url) ? url : '';
+  const avatar = /^https:\/\/s?profile\.line-scdn\.net\/[A-Za-z0-9/_-]{1,700}$/.test(url) ? url : '';
   cache.put(key, avatar, avatar ? 3600 : 600);
   return avatar;
 }
