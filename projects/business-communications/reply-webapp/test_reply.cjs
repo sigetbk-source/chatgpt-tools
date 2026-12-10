@@ -20,7 +20,8 @@ const configured = {
 };
 
 function fixture({token = true, usage = 0, replyCode = 200, replyError = '', uncertain = false,
-    media = false, uploadCode = 201, archive = '', incomingFile = '', csv = '', missingLedger = false} = {}) {
+    media = false, uploadCode = 201, archive = '', incomingFile = '', csv = '', missingLedger = false,
+    readCode = 200, readToken = 'lineReadToken'} = {}) {
   const calls = [], saved = [], profileCache = new Map();
   const props = {...configured};
   if (media) Object.assign(props,{REPLY_MEDIA_URL:'https://media.example.invalid',REPLY_MEDIA_SECRET:'s'.repeat(32)});
@@ -40,7 +41,10 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
   };
   const sheet = rows => ({getLastRow: () => rows.length, getRange: () => ({getValues: () => rows.map(row => [...row])})});
   const ctx = vm.createContext({
-    PropertiesService: {getScriptProperties: () => ({getProperties: () => props})},
+    PropertiesService: {getScriptProperties: () => ({
+      getProperties: () => ({...props}), getProperty: key => props[key] ?? null,
+      setProperty: (key, value) => { props[key] = value; }
+    })},
     Session: {getActiveUser: () => ({getEmail: () => active}), getEffectiveUser: () => ({getEmail: () => email})},
     SpreadsheetApp: {openById: id => id === 'ledger' ? book : {getSheetByName: () => sheet(credentials)}},
     DriveApp: {Access: {PRIVATE:'PRIVATE'}, getFileById: id => {
@@ -50,7 +54,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
       isTrashed: () => false, getDownloadUrl: () => 'https://drive.google.com/uc?id=example&export=download',
       getName: () => 'history.csv',
       getSize: () => 256, getBlob: () => ({getDataAsString: () => id === 'history-csv' ? csv :
-        JSON.stringify({type:'message',webhookEventId:'event1',source:{userId:person},message:{quoteToken:'exampleQuoteToken'}})})
+        JSON.stringify({type:'message',webhookEventId:'event1',source:{userId:person},message:{quoteToken:'exampleQuoteToken',markAsReadToken:readToken}})})
       };
     }},
     Utilities: {base64Decode: value => Buffer.from(value,'base64'), base64Encode: value => Buffer.from(value).toString('base64'),
@@ -84,6 +88,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
         'message/quota/consumption': [200,{totalUsage:usage}],
         'message/reply': [replyCode,{message:replyError}],
         'message/push': [200,{}],
+        'chat/markAsRead': [readCode,{}],
         ['profile/' + person]: [200,{userId:person,pictureUrl:'https://profile.line-scdn.net/ch/v2/p/example'}]
       };
       const [status, result] = responses[endpoint];
@@ -304,4 +309,43 @@ test('返信の確認ダイアログは送信とキャンセルを区別する',
   dialog.open = false;
   close();
   assert.equal(await confirmed, true);
+});
+
+test('未読の起点を初回表示時に保存し、既存の受信を未読に数えない', () => {
+  const {ctx, calls} = fixture();
+  assert.equal(ctx.getReplyInbox().conversations[0].unread, 0);
+  assert.deepEqual(calls, []);
+});
+
+test('表示済みの受信まで既読を返し、後続受信を残し、同じ既読を再送しない', () => {
+  const {ctx, calls, props, inbox} = fixture({archive:'archive'});
+  props[['reply-read','test',bot,'ledger','start'].join(':')] = '2000-01-01T00:00:00.000Z';
+  const newer = [...inbox[1]];
+  newer[0] = newer[7] = 'event2';
+  newer[3] = '2099-01-01T00:00:00.000Z';
+  inbox.push(newer);
+  assert.equal(ctx.getReplyInbox().conversations[0].unread, 2);
+  assert.deepEqual(calls, []);
+  assert.equal(ctx.markReplyConversationRead('event1').line, 'sent');
+  assert.equal(ctx.getReplyInbox().conversations[0].unread, 1);
+  assert.equal(ctx.markReplyConversationRead('event1').line, 'sent');
+  assert.deepEqual(endpoints(calls), ['chat/markAsRead']);
+  assert.deepEqual(JSON.parse(calls[0].options.payload), {markAsReadToken:'lineReadToken'});
+});
+
+test('LINEの既読が失敗しても閲覧を記録し、次の閲覧で再試行する', () => {
+  const {ctx, calls, props} = fixture({archive:'archive', readCode:503});
+  props[['reply-read','test',bot,'ledger','start'].join(':')] = '2000-01-01T00:00:00.000Z';
+  assert.equal(ctx.markReplyConversationRead('event1').line, 'failed');
+  assert.equal(ctx.getReplyInbox().conversations[0].unread, 0);
+  assert.equal(ctx.markReplyConversationRead('event1').line, 'failed');
+  assert.deepEqual(endpoints(calls), ['chat/markAsRead','chat/markAsRead']);
+});
+
+test('原文と受信の照合に失敗した場合はLINEへ既読を返さない', () => {
+  const {ctx, inbox, calls} = fixture({archive:'archive'});
+  inbox[1][7] = 'differentEvent';
+  assert.equal(ctx.markReplyConversationRead('event1').line, 'no-token');
+  assert.deepEqual(calls, []);
+  assert.throws(() => ctx.markReplyConversationRead('missing'), /対象が見つかりません/);
 });

@@ -60,15 +60,20 @@ function replyMessageObjects_(text, attachment, quoteToken = '') {
   return messages;
 }
 
-function replyQuoteToken_(source) {
-  if (!source.archive) return '';
+function replyArchivedMessage_(source) {
+  if (!source.archive) return null;
   try {
     const file = DriveApp.getFileById(source.archive);
-    if (file.getSharingAccess() !== DriveApp.Access.PRIVATE || file.getSize() > 150000) return '';
+    if (file.getSharingAccess() !== DriveApp.Access.PRIVATE || file.getSize() > 150000) return null;
     const record = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
-    const token = record.message?.quoteToken;
-    if (record.type === 'message' && record.webhookEventId === source.event && record.source?.userId === source.user &&
-        /^[A-Za-z0-9_-]{1,2000}$/.test(token || '')) return token;
+    if (record.type === 'message' && record.webhookEventId === source.event && record.source?.userId === source.user) {
+      return record.message || null;
+    }
   } catch (_) { /* Keep archive access failures out of the browser. */ }
-  return '';
+  return null;
+}
+
+function replyQuoteToken_(source) {
+  const token = replyArchivedMessage_(source)?.quoteToken;
+  return /^[A-Za-z0-9_-]{1,2000}$/.test(token || '') ? token : '';
 }

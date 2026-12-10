@@ -31,10 +31,14 @@
     input,textarea{width:100%;border:1px solid #c4cfda;border-radius:.6rem;padding:.6rem .7rem;background:#fff}
     #search{min-height:42px;background:#f2f5f8}
     #conversation-list{overflow:auto;flex:1}
-    .conversation{border:0;border-bottom:1px solid #edf0f4;border-radius:0;width:100%;padding:.65rem .65rem;text-align:left;display:grid;grid-template-columns:2rem minmax(0,1fr);align-items:center;gap:.5rem}
+    .conversation{border:0;border-bottom:1px solid #edf0f4;border-radius:0;width:100%;padding:.65rem .65rem;text-align:left;display:grid;grid-template-columns:2rem minmax(0,1fr) auto;align-items:center;gap:.5rem}
     .conversation:hover{background:#f5f8fb}
     .conversation[aria-current=true]{background:#e8eff6;box-shadow:inset .24rem 0 #427d75}
-    .conversation-heading{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem}
+    .conversation-summary{min-width:0}
+    .conversation-meta{display:grid;justify-items:end;align-content:start;align-self:start;gap:.35rem}
+    .unread-count{display:inline-flex;align-items:center;justify-content:center;min-width:1.25rem;height:1.25rem;padding:0 .32rem;border-radius:999px;background:#227a54;color:#fff;font-size:.7rem;font-weight:700;font-variant-numeric:tabular-nums}
+    #read-status{padding:.25rem .7rem;color:var(--muted);font-size:.74rem}
+    #read-status:empty{display:none}
     .conversation-name{font-size:.86rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .preview{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:.75rem;margin-top:.2rem}
     .conversation .timestamp{font-size:.67rem}
@@ -131,6 +135,7 @@
       </header>
       <p id="status" role="status" aria-live="polite">読み込み中…</p>
       <div class="conversation-details" id="conversation-details" hidden>
+        <p id="read-status" role="status"></p>
         <ul id="timeline" aria-label="会話履歴"></ul>
         <form id="composer">
           <div id="quote-strip" hidden><small id="reply-to"></small><button id="clear-quote" type="button" aria-label="リプライを解除">×</button></div>
@@ -163,6 +168,7 @@
     const date = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
     let model = {}, selected = '', draftId = '', locked = false, loading = false;
     let quoteSelected = false, attached = null, menuTarget = null;
+    let readAttempt = '';
     const say = message => { $('status').textContent = message; };
     const format = iso => iso ? date.format(new Date(iso)) : '';
     const call = (name, ...args) => new Promise((resolve,reject) =>
@@ -231,8 +237,9 @@
         button.className = 'conversation';
         button.setAttribute('aria-current', String(item.id === (model.active?.latestId || selected)));
         const summary = document.createElement('span');
-        const heading = document.createElement('span');
-        heading.className = 'conversation-heading';
+        summary.className = 'conversation-summary';
+        const meta = document.createElement('span');
+        meta.className = 'conversation-meta';
         const name = document.createElement('span');
         name.className = 'conversation-name';
         name.textContent = item.label;
@@ -240,13 +247,23 @@
         time.className = 'timestamp';
         time.dateTime = item.at;
         time.textContent = format(item.at);
-        heading.append(name, time);
+        meta.append(time);
+        if (item.unread > 0) {
+          const badge = document.createElement('span');
+          badge.className = 'unread-count';
+          badge.textContent = item.unread > 99 ? '99+' : String(item.unread);
+          badge.setAttribute('aria-hidden', 'true');
+          const accessibleCount = document.createElement('span');
+          accessibleCount.className = 'sr-only';
+          accessibleCount.textContent = '未読' + item.unread + '件';
+          meta.append(badge, accessibleCount);
+        }
         const preview = document.createElement('small');
         preview.className = 'preview';
         preview.textContent = item.preview;
-        summary.append(heading, preview);
-        button.append(avatar(item.id, item.label, true), summary);
-        button.onclick = () => selectReceipt(item.id, true);
+        summary.append(name, preview);
+        button.append(avatar(item.id, item.label, true), summary, meta);
+        button.onclick = () => selectReceipt(item.id, true, false, true);
         list.append(button);
       }
       if (!list.childElementCount) {
@@ -515,6 +532,27 @@
       timeline.scrollTop = timeline.scrollHeight;
     }
 
+    async function markDisplayedRead() {
+      const active = model.active;
+      if (!active || active.id !== selected || document.hidden || !$('shell').classList.contains('open') ||
+          !$('timeline').getClientRects().length) return;
+      const latestIncoming = active.timeline.findLast(item => item.direction === 'in' && item.at);
+      if (!latestIncoming || readAttempt === latestIncoming.id) return;
+      const receipt = latestIncoming.id;
+      readAttempt = receipt;
+      try {
+        const result = await call('markReplyConversationRead', receipt);
+        if (model.active?.id === active.id && readAttempt === receipt) {
+          $('read-status').textContent = result.line === 'failed' ? 'LINEに既読を返せませんでした。会話を開き直すと再試行します。' : '';
+        }
+        await refresh('', true);
+      } catch (_) {
+        if (model.active?.id === active.id && readAttempt === receipt) {
+          $('read-status').textContent = '既読を記録できませんでした。会話を開き直すと再試行します。';
+        }
+      }
+    }
+
     async function refresh(status = '', background = false) {
       if (loading) return;
       loading = true;
@@ -535,15 +573,20 @@
         loading = false;
         updateControls();
       }
+      void markDisplayedRead();
     }
 
-    function selectReceipt(id, focus = false, quote = false) {
+    function selectReceipt(id, focus = false, quote = false, open = false) {
       if (locked || loading) return;
       const same = model.active?.latestId === id || model.active?.timeline.some(item => item.direction === 'in' && item.id === id);
       if (!same && ($('message').value.trim() || attached) && !confirm('入力中の返信を破棄して相手を変えますか？')) return;
       if (!same) {
         $('message').value = '';
         resetAttachment();
+      }
+      if (open) {
+        readAttempt = '';
+        $('read-status').textContent = '';
       }
       if (selected !== id || quoteSelected !== quote) draftId = '';
       quoteSelected = quote;

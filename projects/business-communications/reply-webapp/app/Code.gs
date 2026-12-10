@@ -136,19 +136,89 @@ function replyVersion_(history) {
   return history.length ? String(history[history.length - 1].row[R['送信ID']]) : '';
 }
 
+function replyReadKey_(config, user) {
+  return 'reply-read:' + config.env + ':' + config.bot + ':' + config.ledger + ':' + user;
+}
+
+function replyReadStart_(config, properties, values) {
+  const key = replyReadKey_(config, 'start');
+  return values[key] || replyLock_(() => {
+    const start = properties.getProperty(key) || new Date().toISOString();
+    properties.setProperty(key, start);
+    return start;
+  });
+}
+
+function replyReadState_(value) {
+  return value ? JSON.parse(value) : {};
+}
+
+function replyReadPosition_(message) {
+  return message.at + ':' + message.event;
+}
+
+function markReplyConversationRead(receiptId) {
+  const config = replyConfig_();
+  if (typeof receiptId !== 'string' || !EVENT_ID.test(receiptId)) throw new Error('受信IDが無効です。');
+  const messages = replyInbound_(replyWorkbook_(config), config);
+  const source = messages.find(message => message.id === receiptId && message.at);
+  if (!source) throw new Error('既読の対象が見つかりません。');
+  const properties = PropertiesService.getScriptProperties();
+  const key = replyReadKey_(config, source.user);
+  const position = replyReadPosition_(source);
+  const alreadySent = replyLock_(() => {
+    const state = replyReadState_(properties.getProperty(key));
+    if (!state.seen || position > state.seen) {
+      state.seen = position;
+      properties.setProperty(key, JSON.stringify(state));
+    }
+    return !!state.sent && position <= state.sent;
+  });
+  if (alreadySent) return {line: 'sent'};
+
+  const token = replyArchivedMessage_(source)?.markAsReadToken;
+  if (typeof token !== 'string' || !token || token.length > 4096) return {line: 'no-token'};
+  if (!config.access) return {line: 'failed'};
+  try {
+    if (replyRequest_(config, 'chat/markAsRead', {markAsReadToken: token}).code !== 200) return {line: 'failed'};
+  } catch (_) {
+    return {line: 'failed'};
+  }
+  replyLock_(() => {
+    const state = replyReadState_(properties.getProperty(key));
+    if (!state.sent || position > state.sent) {
+      state.sent = position;
+      properties.setProperty(key, JSON.stringify(state));
+    }
+  });
+  return {line: 'sent'};
+}
+
 function getReplyInbox(receiptId) {
   const config = replyConfig_();
   const book = replyWorkbook_(config);
   const messages = replyInbound_(book, config);
   const source = messages.find(message => message.id === receiptId);
+  const properties = PropertiesService.getScriptProperties();
+  const values = properties.getProperties();
+  const readStart = replyReadStart_(config, properties, values);
   const latest = new Map();
+  const unread = new Map();
+  const seen = new Map();
   for (const message of messages) {
     const previous = latest.get(message.user);
     if (!previous || message.at >= previous.at) latest.set(message.user, message);
+    if (message.at <= readStart) continue;
+    if (!seen.has(message.user)) {
+      seen.set(message.user, replyReadState_(values[replyReadKey_(config, message.user)]).seen || '');
+    }
+    if (replyReadPosition_(message) > seen.get(message.user)) {
+      unread.set(message.user, (unread.get(message.user) || 0) + 1);
+    }
   }
   const replyRows = replyHistory_(book, config).rows;
   const summaries = new Map(Array.from(latest, ([user, message]) => [user, {
-    id: message.id, label: replyLabel_(message), at: message.at,
+    id: message.id, label: replyLabel_(message), at: message.at, unread: unread.get(user) || 0,
     preview: (message.text || message.attachment?.name || '').slice(0, 100)
   }]));
   for (const {row} of replyRows) {
@@ -163,7 +233,8 @@ function getReplyInbox(receiptId) {
     .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 150);
   if (!source) return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media};
   const history = replyRows.filter(item => item.row[R['会話ID']] === source.user);
-  const incoming = messages.filter(message => message.user === source.user).slice(-100)
+  const incoming = messages.filter(message => message.user === source.user)
+    .sort((a, b) => replyReadPosition_(a).localeCompare(replyReadPosition_(b))).slice(-100)
     .map(message => ({id: message.id, direction: 'in', at: message.at, text: message.text, attachment: message.attachment ?
       {...message.attachment, downloadable: !!message.attachment.url && /^[A-Za-z0-9_-]{1,150}$/.test(message.driveFile)} : null}));
   const outgoing = history.slice(-100).map(({row}) => ({
