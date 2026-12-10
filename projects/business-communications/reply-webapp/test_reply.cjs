@@ -35,7 +35,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
   const credentials = [['イベントID','環境','Bot ID','会話ID','期限ミリ秒','応答トークン']];
   if (token) credentials.push(['event1','test',bot,person,Date.now() + 30000,'ephemeral']);
   const book = {
-    getName: () => '業務連絡台帳（テスト専用）',
+    getName: () => props.REPLY_ENV === 'test' ? '業務連絡台帳（テスト専用）' : '業務連絡台帳（本番専用）',
     getSheetByName: name => sheet(name === '受信履歴' ? inbox : [header, ...saved])
   };
   const sheet = rows => ({getLastRow: () => rows.length, getRange: () => ({getValues: () => rows.map(row => [...row])})});
@@ -95,7 +95,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
   vm.runInContext(app, ctx);
   const header = vm.runInContext('REPLY_COLUMNS', ctx);
   const request = {id:operation, receipt:'event1', revision:'', text:'=文字列として保存', mode:'send'};
-  return {ctx, request, calls, saved, props, credentials, setActive: value => { active = value; }};
+  return {ctx, request, calls, saved, props, credentials, inbox, header, setActive: value => { active = value; }};
 }
 
 const endpoints = calls => calls.map(call => call.endpoint);
@@ -187,6 +187,30 @@ test('受信ファイルの名前・保存状態・Driveリンクを会話に表
   assert.equal(item.direction,'in');
   assert.equal(ctx.getReplyAttachmentDownload('event1'),'https://drive.google.com/uc?id=example&export=download');
   assert.throws(() => ctx.getReplyAttachmentDownload('missing'), /保存先/);
+});
+
+test('会話一覧は最後の受信または送信済み返信の時刻で並べ、返信先は受信IDを維持する', () => {
+  const {ctx, inbox, props, saved, header} = fixture();
+  props.REPLY_ENV = 'production';
+  const at = hour => `2026-12-10T${hour}:00:00.000Z`;
+  const receive = (id, hour, user) => {
+    const row = [...inbox[1]];
+    Object.assign(row, {0:id, 2:'production', 3:at(hour), 4:user, 6:user, 7:id});
+    return row;
+  };
+  inbox.splice(1, 2, receive('first', '10', person), receive('second', '11', other), receive('older', '09', person));
+  const record = (state, hour, user) => {
+    const values = {'環境':'production', '会話ID':user, '本文':'返信本文', '状態':state, '送信日時':at(hour)};
+    saved.push(Array.from(header, column => values[column] || ''));
+  };
+  assert.equal(ctx.getReplyInbox().conversations[0].id, 'second');
+  record('API受付成功', '12', person);
+  record('送信失敗', '13', other);
+  const {conversations, active} = ctx.getReplyInbox('first');
+  assert.deepEqual(Array.from(conversations, item => item.id), ['first', 'second']);
+  assert.equal(conversations[0].at, at('12'));
+  assert.equal(conversations[0].preview, '返信本文');
+  assert.equal(active.latestId, 'first');
 });
 
 test('CSVの送信行だけを記録し、同じCSVの再取込は重複扱いにする', () => {

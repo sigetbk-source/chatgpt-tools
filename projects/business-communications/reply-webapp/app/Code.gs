@@ -142,12 +142,27 @@ function getReplyInbox(receiptId) {
   const messages = replyInbound_(book, config);
   const source = messages.find(message => message.id === receiptId);
   const latest = new Map();
-  for (const message of messages) latest.set(message.user, message);
-  const conversations = Array.from(latest.values()).reverse().slice(0, 150)
-    .map(message => ({id: message.id, label: replyLabel_(message), at: message.at,
-      preview: (message.text || message.attachment?.name || '').slice(0, 100)}));
+  for (const message of messages) {
+    const previous = latest.get(message.user);
+    if (!previous || message.at >= previous.at) latest.set(message.user, message);
+  }
+  const replyRows = replyHistory_(book, config).rows;
+  const summaries = new Map(Array.from(latest, ([user, message]) => [user, {
+    id: message.id, label: replyLabel_(message), at: message.at,
+    preview: (message.text || message.attachment?.name || '').slice(0, 100)
+  }]));
+  for (const {row} of replyRows) {
+    const summary = summaries.get(row[R['会話ID']]);
+    if (!summary || !['API受付成功', '手動記録', 'LINE履歴で送信確認'].includes(row[R['状態']])) continue;
+    const at = replyIso_(row[R['送信日時']] || row[R['記録日時']]);
+    if (!at || at < summary.at) continue;
+    summary.at = at;
+    summary.preview = String(row[R['本文']] || row[R['添付名']] || '').slice(0, 100);
+  }
+  const conversations = Array.from(summaries.values())
+    .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 150);
   if (!source) return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media};
-  const history = replyHistory_(book, config).rows.filter(item => item.row[R['会話ID']] === source.user);
+  const history = replyRows.filter(item => item.row[R['会話ID']] === source.user);
   const incoming = messages.filter(message => message.user === source.user).slice(-100)
     .map(message => ({id: message.id, direction: 'in', at: message.at, text: message.text, attachment: message.attachment ?
       {...message.attachment, downloadable: !!message.attachment.url && /^[A-Za-z0-9_-]{1,150}$/.test(message.driveFile)} : null}));
