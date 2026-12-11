@@ -63,7 +63,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
       parseCsv: text => text.trim().split('\n').map(line => line.split(','))},
     LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
     CacheService: {getScriptCache: () => ({get: key => profileCache.get(key) ?? null,
-      put: (key, value) => profileCache.set(key, value)})},
+      remove: key => profileCache.delete(key), put: (key, value) => profileCache.set(key, value)})},
     Sheets: {Spreadsheets: {Values: {
       append: (body, id, range, options) => {
         assert.equal(options.valueInputOption, 'RAW');
@@ -83,7 +83,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
       const endpoint = url.split('/v2/bot/')[1];
       calls.push({endpoint, options});
       const responses = {
-        'info': [200, {userId:bot,basicId:'@test'}],
+        'info': [200, {userId:bot,basicId:props.REPLY_ENV === 'production' ? '@385tpkyr' : '@test'}],
         'message/quota': [200,{type:'limited',value:200}],
         'message/quota/consumption': [200,{totalUsage:usage}],
         'message/reply': [replyCode,{message:replyError}],
@@ -251,7 +251,7 @@ test('リプライは一致する原文の引用トークンをLINEにだけ渡�
   assert.doesNotMatch(JSON.stringify(ctx.getReplyInbox('event1')), /exampleQuoteToken/);
 });
 
-test('トークンは新規の有効な1対1受信のみ一時保管する', () => {
+test('有効な新着の応答トークンを個人と本番グループの会話ID別に保管する', () => {
   const stored = [];
   const rows = [['イベントID','環境','Bot ID','会話ID','期限ミリ秒','応答トークン'],
     ['old','test',bot,person,Date.now()-5000,'expired'],
@@ -281,6 +281,12 @@ test('トークンは新規の有効な1対1受信のみ一時保管する', () 
   assert.equal(rows.length,4);
   ctx.purgeExpiredReplyTokens();
   assert.deepEqual(rows.slice(1).map(row => row[0]), ['event1']);
+  const groupId = 'C'+'9'.repeat(32);
+  const payload = {destination:bot,events:[{...event,webhookEventId:'group1',source:{type:'group',groupId,userId:person}}]};
+  for (const ENVIRONMENT of ['test','production'])
+    ctx.captureReplyTokens_({ENVIRONMENT,REPLY_TOKEN_SHEET_ID:'tokens',botId:bot,sheetId:'ledger'},payload);
+  assert.equal(stored.length,2);
+  assert.equal(stored[1][3],groupId);
 });
 
 test('Chromeに渡す画面のスクリプトを構文解析できる', () => {
@@ -389,7 +395,7 @@ test('production groups isolate participants, direct chats, reads and forwarding
   assert.equal(item.preview,'乙：sample.docx');
   assert.equal(ctx.getReplyAvatars(['group2']).group2,'https://profile.line-scdn.net/group');
   assert.match(ctx.getReplyAttachmentDownload('group2'),/drive.google/);
-  assert.throws(()=>ctx.submitReply({...request,receipt:'group1'}),/返信先/);
+  assert.throws(()=>ctx.submitReply({...request,receipt:'forward1'}),/返信先/);
   assert.equal(ctx.markReplyConversationRead('group2').line,'no-token');
   const after = ctx.getReplyInbox().conversations;
   assert.equal(after.find(x=>x.id === 'event1').unread,1);
@@ -406,4 +412,66 @@ test('read token must belong to the selected group', () => {
   assert.equal(ctx.replyArchivedMessage_(source).markAsReadToken,'sample');
   record.source.groupId = 'C'+'b'.repeat(32);
   assert.equal(ctx.replyArchivedMessage_(source),null);
+});
+
+function groupFixture(options={}) {
+  const f=fixture({media:true,...options});
+  const {inbox,ctx,props,credentials}=f;
+  const group='C'+'9'.repeat(32);
+  props.REPLY_ENV='production';
+  inbox[0].push('LINEグループID','転送受付');
+  inbox.length=2;
+  inbox[1][2]='production';
+  const row=[...inbox[1],group,''];
+  row[0]=row[7]='g1';
+  row[6]=group;
+  row[13]='一般グループ';
+  row[14]='group';
+  inbox.push(row);
+  const real=ctx.replyRequest_;
+  ctx.replyRequest_=(config,path,...args)=>{
+    if(path==='group/'+group+'/member/'+person) return {code:200,body:{userId:person,displayName:'テスト',pictureUrl:'https://profile.line-scdn.net/member'}};
+    if(path==='group/'+group+'/summary') return {code:200,body:{groupId:group,groupName:'制作班'}};
+    if(path==='group/'+group+'/members/count') return {code:200,body:{count:4}};
+    return real(config,path,...args);
+  };
+  credentials.push(['g1','production',bot,person,Date.now()+30000,'directToken']);
+  if(options.live) credentials.push(['g1','production',bot,group,Date.now()+30000,'groupToken']);
+  return {...f,group,send:{...f.request,receipt:'g1',groupLabel:'グループ · 制作班'}};
+}
+test('group push targets group only, keeps history separate and deduplicates',()=>{
+  const {ctx,send,group,saved,calls}=groupFixture();
+  assert.equal(ctx.submitReply(send).state,'API受付成功');
+  ctx.submitReply(send);
+  assert.equal(saved.length,1);
+  assert.equal(saved[0][3],group);
+  assert.equal(saved[0][5],'制作班');
+  assert.equal(ctx.getReplyInbox('event1').active.timeline.length,1);
+  assert.equal(ctx.getReplyInbox('g1').active.timeline.length,2);
+  assert.equal(ctx.getReplyInbox('g1').active.timeline[0].senderAvatar,'https://profile.line-scdn.net/member');
+  assert.equal(JSON.parse(calls.at(-1).options.payload).to,group);
+  assert.equal(calls.filter(x=>x.endpoint==='message/push').length,1);
+  assert.throws(()=>ctx.submitReply({...send,id:'30000000-0000-4000-8000-000000000001'}),/更新/);
+});
+test('group reply token, quote and attachment use the same conversation',()=>{
+  const {ctx,send,group,calls}=groupFixture({live:true});
+  ctx.replyArchivedMessage_=s=>s.conversation===group?{quoteToken:'testQuote'}:null;
+  const result=ctx.submitReply({...send,quote:true,attachment:{name:'資料.pdf',kind:'file',share:true,content:'aGVsbG8='}});
+  assert.equal(result.state,'API受付成功');
+  const body=JSON.parse(calls.at(-1).options.payload);
+  assert.equal(body.replyToken,'groupToken');
+  assert.equal(body.messages[0].quoteToken,'testQuote');
+  assert.ok(endpoints(calls).includes('upload'));
+});
+test('wrong group, insufficient quota and unknown delivery cannot cause personal push',()=>{
+  const a=groupFixture({usage:197});
+  assert.throws(()=>a.ctx.submitReply({...a.send,groupLabel:'別グループ'}),/グループ名/);
+  assert.equal(a.ctx.submitReply(a.send).state,'月間上限');
+  assert.equal(a.saved.length,0);
+  const b=groupFixture({live:true,uncertain:true});
+  assert.equal(b.ctx.submitReply(b.send).state,'結果不明');
+  assert.ok(!endpoints(b.calls).includes('message/push'));
+  const c=groupFixture({live:true,replyCode:400,replyError:'Invalid reply token'});
+  assert.equal(c.ctx.submitReply(c.send).state,'API受付成功');
+  assert.equal(JSON.parse(c.calls.at(-1).options.payload).to,c.group);
 });

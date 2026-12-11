@@ -276,7 +276,7 @@
 
     function updateControls() {
       const busy = locked || loading;
-      const ready = model.active?.id === selected && !model.active?.group;
+      const ready = model.active?.id === selected;
       $('send').disabled = busy || !ready || !model.enabled || !!model.active?.unresolved;
       $('reload').disabled = busy;
       $('message').readOnly = busy;
@@ -419,7 +419,7 @@
     function paintDraft() {
       const target = quoteSelected && model.active?.timeline.find(item => item.direction === 'in' && item.id === selected);
       $('quote-strip').hidden = !target;
-      $('reply-to').textContent = target ? 'リプライ · ' + (target.text || target.attachment?.name || '').slice(0, 100) : '';
+      $('reply-to').textContent = target ? 'リプライ · ' + (target.sender ? target.sender + '：' : '') + (target.text || target.attachment?.name || '').slice(0, 100) : '';
       $('attached').hidden = !attached;
       $('attached-name').textContent = attached ? (attached.kind === 'image' ? '画像 · ' : 'ファイル · ') + attached.file.name : '';
       $('message').required = !attached;
@@ -474,7 +474,6 @@
       $('environment').textContent = model.env === 'test' ? 'テスト専用' : model.env === 'production' ? '本番' : '';
       const active = model.active;
       $('conversation-details').hidden = !active;
-      $('composer').hidden = !!active?.group;
       $('recipient').textContent = active?.label || '返信する相手を選択';
       $('recipient-avatar').replaceChildren();
       if (!active) return;
@@ -500,6 +499,9 @@
         }
         bubble.append(document.createTextNode(item.text));
         if (incoming && active.group) {
+          const key = 'member:' + item.id;
+          avatars.set(key, item.senderAvatar || '');
+          row.append(avatar(key, item.sender));
           const sender = document.createElement('small');
           sender.textContent = item.sender;
           stack.append(sender);
@@ -530,7 +532,7 @@
         if (!incoming) row.append(meta);
         row.append(stack);
         if (incoming) row.append(meta);
-        if (incoming && !active.group) row.append(menuButton(item.id,row));
+        if (incoming) row.append(menuButton(item.id,row));
         timeline.append(row);
       }
       paintDraft();
@@ -570,7 +572,7 @@
         const changed = !background || JSON.stringify(next) !== JSON.stringify(model);
         model = next;
         if (changed) render();
-        if (!background) say(status || (model.active?.group ? '閲覧専用です。返信はLINE公式アカウントアプリから行えます。' : model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
+        if (!background) say(status || (model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
           model.enabled ? '' : '送信停止中。会話履歴を確認できます。'));
       } catch (error) {
         if (!background) say(error.message || '履歴を読み込めませんでした。');
@@ -598,7 +600,7 @@
       selected = id;
       $('shell').classList.add('open');
       refresh().then(() => {
-        if (focus && !model.active?.group && !navigator.maxTouchPoints) $('message').focus();
+        if (focus && !navigator.maxTouchPoints) $('message').focus();
       });
     }
 
@@ -674,11 +676,14 @@
     }
 
     async function submit() {
-      if (locked || loading || model.active?.group || model.active?.id !== selected || !$('message').reportValidity()) return;
+      if (locked || loading || model.active?.id !== selected || !$('message').reportValidity()) return;
       if (!model.enabled || model.active.unresolved) return;
       const target = model.active.label;
+      const groupLabel = model.active.group ? target : '';
+      const audience = groupLabel ? ' の全員に送信します。無料の応答ができない場合は人数分の月間枠を使います。' :
+        ' に送信します。無料の応答ができない場合は月間枠を使います。';
       const shareNotice = attached ? '\n添付は、リンクを知っている人が30日間開ける形式で送ります。' : '';
-      if (!(await confirmReplySend(target + ' に送信します。無料の応答ができない場合は月間枠を使います。' + shareNotice))) return;
+      if (!(await confirmReplySend(target + audience + shareNotice))) return;
       const text = $('message').value;
       const id = draftId ||= crypto.randomUUID();
       locked = true;
@@ -686,7 +691,7 @@
       say('LINEへの送信を確認中…');
       try {
         const attachment = attached ? await prepareAttachment() : null;
-        const result = await call('submitReply', {id, receipt:selected, revision:model.active.revision, text, mode:'send', attachment, quote:quoteSelected});
+        const result = await call('submitReply', {id, groupLabel, receipt:selected, revision:model.active.revision, text, mode:'send', attachment, quote:quoteSelected});
         if (result.state === 'API受付成功') {
           $('message').value = '';
           quoteSelected = false;
@@ -696,7 +701,7 @@
           draftId = '';
         }
         const labels = {'API受付成功':'LINEが送信を受け付け、台帳に記録しました。',
-          月間上限:'今月の配信枠に達しました。公式LINEの管理画面やアプリからは返信できます。',
+          月間上限:'今月の配信枠が不足しています。公式LINEの管理画面やアプリからは返信できます。',
           送信失敗:'LINEが送信を受け付けませんでした。', 添付失敗:'添付を保存できなかったため、LINEには送信していません。',
           結果不明:'送信結果が不明です。LINE側の履歴を確認してください。',
           処理中:'送信処理の結果が確定していません。LINE側の履歴を確認してください。'};

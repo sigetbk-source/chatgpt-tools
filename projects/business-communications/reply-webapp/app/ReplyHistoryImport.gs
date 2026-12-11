@@ -1,5 +1,5 @@
 const REPLY_IMPORT_COLUMNS = [
-  ['会話ID','LINEユーザーID','User ID','userId'],
+  ['会話ID','LINEユーザーID','User ID','userId','グループID','Group ID','groupId'],
   ['送信日時','日時','Date Time','Timestamp'],
   ['方向','送受信区分','Direction'],
   ['本文','メッセージ内容','Message','Content']
@@ -23,7 +23,7 @@ function replyImportPlan_(config, csv, book = replyWorkbook_(config)) {
     aliases.some(alias => alias.toLowerCase() === column)));
   if (positions.includes(-1)) throw new Error('CSVに会話ID・送信日時・方向・本文の列が必要です。対応する列名を確認してください。');
   if (data.length > 10000) throw new Error('1ファイルは1万行以下にしてください。');
-  const latest = new Map(replyInbound_(book, config).map(source => [source.user,source]));
+  const latest = new Map(replyInbound_(book, config, true).map(source => [source.conversation,source]));
   const identity = (user,at,text) => JSON.stringify([user,at.slice(0,19),text]);
   const known = new Set(replyHistory_(book,config).rows.flatMap(({row}) => {
     const at = replyIso_(row[R['送信日時']]);
@@ -38,10 +38,10 @@ function replyImportPlan_(config, csv, book = replyWorkbook_(config)) {
     const at = replyImportDate_(rawTime);
     const source = latest.get(user.trim());
     if (!source || !at || Date.parse(at) > Date.now() + 60000) { counts.unmatched++; continue; }
-    const key = identity(source.user,at,text);
+    const key = identity(source.conversation,at,text);
     if (known.has(key)) { counts.duplicates++; continue; }
     known.add(key);
-    rows.push([Utilities.getUuid(),config.env,source.id,source.user,source.caseId,replyLabel_(source),text,'公式LINEアプリ',
+    rows.push([Utilities.getUuid(),config.env,source.id,source.conversation,source.caseId,source.group ? replyGroupInfo_(config, source).name : replyLabel_(source),text,'公式LINEアプリ',
       '手動記録',new Date().toISOString(),at,'','',config.who,'','','','','']);
     counts.newRows++;
   }

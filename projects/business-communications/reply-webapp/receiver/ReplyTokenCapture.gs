@@ -45,12 +45,15 @@ function captureReplyTokens_(config, payload) {
   const rows = [];
   for (const event of payload.events) {
     const source = event.source || {};
+    const conversation = source.type === 'user' && /^U[0-9a-f]{32}$/i.test(source.userId || '') ? source.userId :
+      config.ENVIRONMENT === 'production' && source.type === 'group' && /^C[0-9a-f]{32}$/i.test(source.groupId || '') ?
+        source.groupId : '';
     const expires = Number(event.timestamp) + 50000;
     if (event.type === 'message' && event.mode === 'active' && !event.deliveryContext?.isRedelivery &&
-        source.type === 'user' && /^U[0-9a-f]{32}$/i.test(source.userId || '') &&
+        conversation &&
         /^[A-Za-z0-9_-]{1,80}$/.test(event.webhookEventId || '') &&
         /^[A-Za-z0-9_-]{1,128}$/.test(event.replyToken || '') && expires > now && expires <= now + 50000) {
-      rows.push([event.webhookEventId, config.ENVIRONMENT, bot, source.userId, expires, event.replyToken]);
+      rows.push([event.webhookEventId, config.ENVIRONMENT, bot, conversation, expires, event.replyToken]);
     }
   }
   if (!rows.length) return;

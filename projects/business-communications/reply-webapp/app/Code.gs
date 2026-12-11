@@ -200,6 +200,11 @@ function markReplyConversationRead(receiptId) {
   return {line: 'sent'};
 }
 
+function replyQuotePreview_(item) {
+  if (!item) return '';
+  return (item.sender ? item.sender + '：' : '') + (item.text || item.attachment?.name || '').slice(0, 100);
+}
+
 function getReplyInbox(receiptId) {
   const config = replyConfig_();
   const book = replyWorkbook_(config);
@@ -239,15 +244,23 @@ function getReplyInbox(receiptId) {
     .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 150);
   if (!source) return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media};
   const history = replyRows.filter(item => item.row[R['会話ID']] === source.conversation);
+  const members = new Map();
+  function participant(message) {
+    if (!message.group) return {};
+    if (!members.has(message.user)) members.set(message.user, message.user ?
+      replyGroupInfo_(config, message, true) : {name:'参加者',avatar:''});
+    const info = members.get(message.user);
+    return {sender:message.name || info.name, senderAvatar:info.avatar};
+  }
   const incoming = messages.filter(message => message.conversation === source.conversation)
     .sort((a, b) => replyReadPosition_(a).localeCompare(replyReadPosition_(b))).slice(-100)
-    .map(message => ({id: message.id, direction: 'in', sender: message.group ? replyGroupSender_(config, message) : '', at: message.at, text: message.text, attachment: message.attachment ?
+    .map(message => ({id: message.id, direction: 'in', ...participant(message), at: message.at, text: message.text, attachment: message.attachment ?
       {...message.attachment, downloadable: !!message.attachment.url && /^[A-Za-z0-9_-]{1,150}$/.test(message.driveFile)} : null}));
   const outgoing = history.slice(-100).map(({row}) => ({
     id: row[R['送信ID']], direction: 'out', at: replyIso_(row[R['送信日時']] || row[R['記録日時']]),
     text: String(row[R['本文']]), method: row[R['方法']], state: row[R['状態']],
     attachment: replyAttachmentHistory_(row),
-    quoteText: row[R['引用']] === 'あり' ? messages.find(message => message.id === row[R['受信ID']])?.text.slice(0,100) || '' : ''
+    quoteText: row[R['引用']] === 'あり' ? replyQuotePreview_(incoming.find(message => message.id === row[R['受信ID']])) : ''
   }));
   return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media,
     active: {id: source.id, latestId: latest.get(source.conversation).id,
@@ -281,7 +294,7 @@ function replyToken_(config, source, now) {
   const sheet = SpreadsheetApp.openById(config.tokens).getSheetByName('一時応答トークン');
   if (!sheet) throw new Error('応答トークンの一時保管先を初期化してください。');
   return replyRows_(sheet, 6).slice(1).reverse().find(row =>
-    row[0] === source.event && row[1] === config.env && row[2] === config.bot && row[3] === source.user &&
+    row[0] === source.event && row[1] === config.env && row[2] === config.bot && row[3] === source.conversation &&
     Number(row[4]) > now && /^[A-Za-z0-9_-]{1,128}$/.test(String(row[5])))?.[5] || '';
 }
 
@@ -355,7 +368,14 @@ function getReplyAvatars(receipts) {
   return Object.fromEntries(sources.map(source => [source.id, lookup.get(source.conversation)]));
 }
 
-function replyPushAllowed_(config) {
+function replyPushAllowed_(config, source) {
+  let recipients = 1;
+  if (source.group) {
+    const members = replyRequest_(config, 'group/' + source.conversation + '/members/count');
+    if (members.code !== 200 || !Number.isSafeInteger(members.body.count) || members.body.count < 1)
+      throw new Error('グループの人数を確認できません。時間をおいて再度お試しください。');
+    recipients = members.body.count;
+  }
   const quota = replyRequest_(config, 'message/quota');
   const used = replyRequest_(config, 'message/quota/consumption');
   const limit = quota.body.value, usage = used.body.totalUsage;
@@ -365,7 +385,7 @@ function replyPushAllowed_(config) {
     throw new Error('LINEの今月の配信枠を確認できませんでした。');
   }
   const ceiling = quota.body.type === 'limited' ? Math.min(config.limit, limit) : config.limit;
-  return usage < ceiling;
+  return usage + recipients <= ceiling;
 }
 
 function replyWrite_(config, row, number) {
@@ -408,7 +428,7 @@ function replySend_(config, row, number, source, token, messages) {
       response = replyRequest_(config, 'message/reply', {replyToken: token, messages});
       if (response.code === 400 && response.body.message === 'Invalid reply token') {
         response = null;
-        if (!replyPushAllowed_(config)) {
+        if (!replyPushAllowed_(config, source)) {
           row[R['状態']] = '月間上限';
           replyWrite_(config, row, number);
           return replyResult_(row);
@@ -417,7 +437,7 @@ function replySend_(config, row, number, source, token, messages) {
         replyWrite_(config, row, number);
       }
     }
-    if (!response) response = replyRequest_(config, 'message/push', {to: source.user, messages}, row[R['送信ID']]);
+    if (!response) response = replyRequest_(config, 'message/push', {to: source.conversation, messages}, row[R['送信ID']]);
     row[R['HTTP']] = response.code;
     row[R['LINE受付ID']] = (response.accepted || response.id).slice(0, 150);
     if (response.code === 200 || (row[R['方法']] === 'Push' && response.code === 409 && response.accepted)) {
@@ -449,26 +469,27 @@ function submitReply(request) {
   }
   return replyLock_(() => {
     const book = replyWorkbook_(config);
-    const inbound = replyInbound_(book, config);
+    const inbound = replyInbound_(book, config, true);
     const source = inbound.find(message => message.id === receipt);
     if (!source) throw new Error('返信先の受信記録を確認できません。');
     const history = replyHistory_(book, config).rows;
     const existing = history.find(({row}) => row[R['送信ID']] === id);
     if (existing) {
       const row = existing.row;
-      if (row[R['受信ID']] !== receipt || row[R['本文']] !== text ||
+      if (row[R['会話ID']] !== source.conversation || row[R['受信ID']] !== receipt || row[R['本文']] !== text ||
           String(row[R['添付照合値']] || '') !== (attachment?.proof || '') ||
           (row[R['引用']] === 'あり') !== (quote === true && mode === 'send') ||
           (row[R['方法']] === '公式LINEアプリ') !== (mode === 'manual')) throw new Error('送信IDが使用済みです。');
       return replyResult_(row);
     }
-    const thread = history.filter(({row}) => row[R['会話ID']] === source.user);
+    const thread = history.filter(({row}) => row[R['会話ID']] === source.conversation);
     if (replyVersion_(thread) !== revision) throw new Error('別の端末で返信履歴が更新されました。履歴を確認してください。');
     if (mode === 'send' && thread.some(({row}) => ['処理中', '結果不明'].includes(row[R['状態']]))) {
       throw new Error('結果未確認の返信があります。LINE側の履歴を先に確認してください。');
     }
-    const named = inbound.filter(message => message.user === source.user && message.name).pop() || source;
-    const base = [id, config.env, receipt, source.user, source.caseId, replyLabel_(named), text];
+    const named = inbound.filter(message => message.conversation === source.conversation && message.name).pop() || source;
+    const label = source.group ? replyGroupInfo_(config, source).name : replyLabel_(named);
+    const base = [id, config.env, receipt, source.conversation, source.caseId, label, text];
     const now = new Date().toISOString();
     if (mode === 'manual') {
       const row = [...base, '公式LINEアプリ', '手動記録', now, manualAt, '', '', config.who, '', '', '', '', ''];
@@ -483,9 +504,17 @@ function submitReply(request) {
     if (bot.code !== 200 || bot.body.userId !== config.bot || bot.body.basicId !== config.basic) {
       throw new Error('送信先チャネルの設定が一致しません。');
     }
+    if (source.group) {
+      const current = replyRequest_(config, 'group/' + source.conversation + '/summary');
+      if (current.code !== 200 || current.body.groupId !== source.conversation ||
+          !current.body.groupName || current.body.groupName !== label || request.groupLabel !== 'グループ · ' + label) {
+        CacheService.getScriptCache().remove('reply-group:' + config.bot + ':group/' + source.conversation + '/summary');
+        throw new Error('グループ名または参加状態を確認できません。画面を更新して宛先を確認してください。');
+      }
+    } else if (request.groupLabel) throw new Error('宛先を再確認してください。');
     const usedReply = thread.some(({row}) => row[R['受信ID']] === receipt && row[R['方法']] === 'Reply');
     const token = !usedReply && replyToken_(config, source, Date.now());
-    if (!token && !replyPushAllowed_(config)) return {state: '月間上限'};
+    if (!token && !replyPushAllowed_(config, source)) return {state: '月間上限'};
     const row = [...base, token ? 'Reply' : 'Push', '処理中', now, '', '', '', config.who,
       attachment?.name || '', '', attachment?.kind || '', attachment?.proof || '', quoteToken ? 'あり' : ''];
     const number = replyWrite_(config, row);
