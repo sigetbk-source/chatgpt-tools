@@ -66,7 +66,9 @@ function replyArchivedMessage_(source) {
     const file = DriveApp.getFileById(source.archive);
     if (file.getSharingAccess() !== DriveApp.Access.PRIVATE || file.getSize() > 150000) return null;
     const record = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
-    if (record.type === 'message' && record.webhookEventId === source.event && record.source?.userId === source.user) {
+    if (record.type === 'message' && record.webhookEventId === source.event && (record.source?.userId || '') === (source.user || '') &&
+        (source.group ? record.source?.type === 'group' && record.source.groupId === source.conversation :
+          !record.source?.groupId && (!record.source?.type || record.source.type === 'user'))) {
       return record.message || null;
     }
   } catch (_) { /* Keep archive access failures out of the browser. */ }

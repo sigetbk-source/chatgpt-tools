@@ -349,3 +349,61 @@ test('原文と受信の照合に失敗した場合はLINEへ既読を返さな�
   assert.deepEqual(calls, []);
   assert.throws(() => ctx.markReplyConversationRead('missing'), /対象が見つかりません/);
 });
+
+test('production groups isolate participants, direct chats, reads and forwarding', () => {
+  const {ctx, inbox, props, request} = fixture({incomingFile:'sample.docx'});
+  const group = 'C' + 'a'.repeat(32);
+  inbox[0].push('LINEグループID','転送受付');
+  inbox.length = 2;
+  const add = (id, user, route = '一般グループ', flag = '', gid = group) => {
+    const row = [...inbox[1],gid,flag];
+    row[0] = row[7] = id;
+    row[4] = user;
+    row[5] = '';
+    row[6] = group;
+    row[13] = route;
+    row[14] = 'group';
+    inbox.push(row);
+  };
+  add('group1',person);
+  add('group2',other);
+  add('forward1',person,'転送用');
+  add('forward2',person,'一般グループ','対象');
+  add('wrongId',person,'一般グループ','','C' + 'b'.repeat(32));
+  assert.equal(ctx.getReplyInbox().conversations.length,1);
+  props.REPLY_ENV = 'production';
+  props[ctx.replyReadKey_(ctx.replyConfig_(),'start')] = '2000-01-01';
+  for (const row of inbox.slice(1)) row[2] = 'production';
+  ctx.replyRequest_ = (_,route) => {
+    const userId = route.split('/').pop();
+    return {code:200,body:userId === 'summary' ? {groupId:group,groupName:'制作班',pictureUrl:'https://profile.line-scdn.net/group'} :
+      {userId,displayName:userId === person ? '甲' : '乙'}};
+  };
+  const result = ctx.getReplyInbox('group2');
+  assert.equal(result.conversations.length,2);
+  assert.equal(result.active.group,true);
+  assert.deepEqual(Array.from(result.active.timeline,x=>x.sender),['甲','乙']);
+  const item = result.conversations.find(x=>x.id === 'group2');
+  assert.equal(item.unread,2);
+  assert.match(item.label,/制作班/);
+  assert.equal(item.preview,'乙：sample.docx');
+  assert.equal(ctx.getReplyAvatars(['group2']).group2,'https://profile.line-scdn.net/group');
+  assert.match(ctx.getReplyAttachmentDownload('group2'),/drive.google/);
+  assert.throws(()=>ctx.submitReply({...request,receipt:'group1'}),/返信先/);
+  assert.equal(ctx.markReplyConversationRead('group2').line,'no-token');
+  const after = ctx.getReplyInbox().conversations;
+  assert.equal(after.find(x=>x.id === 'event1').unread,1);
+  assert.equal(after.find(x=>x.id === 'group2').unread,0);
+});
+
+test('read token must belong to the selected group', () => {
+  const {ctx} = fixture();
+  const conversation = 'C'+'a'.repeat(32);
+  const source = {archive:'archive',event:'g1',user:person,group:true,conversation};
+  const record = {type:'message',webhookEventId:'g1',source:{userId:person,type:'group',groupId:conversation},message:{markAsReadToken:'sample'}};
+  ctx.DriveApp.getFileById = () => ({getSharingAccess:()=> 'PRIVATE',getSize:()=>250,
+    getBlob:()=>({getDataAsString:()=>JSON.stringify(record)})});
+  assert.equal(ctx.replyArchivedMessage_(source).markAsReadToken,'sample');
+  record.source.groupId = 'C'+'b'.repeat(32);
+  assert.equal(ctx.replyArchivedMessage_(source),null);
+});

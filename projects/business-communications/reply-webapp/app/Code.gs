@@ -88,7 +88,7 @@ function replyHistory_(book, config) {
   return {rows: rows.map((row, i) => ({row, number: i + 2})).filter(item => item.row[R['環境']] === config.env)};
 }
 
-function replyInbound_(book, config) {
+function replyInbound_(book, config, includeGroups = false) {
   const sheet = book.getSheetByName('受信履歴');
   if (!sheet) throw new Error('受信履歴が見つかりません。');
   const rows = replyRows_(sheet, 31);
@@ -97,15 +97,21 @@ function replyInbound_(book, config) {
     'メッセージ種別', '本文', '元ファイル名', '案件ID', 'イベント種別', '受信経路詳細', 'LINE送信元種別', '原文ファイルID',
     'URL', '保存状態', 'DriveファイルID'];
   if (columns.some(name => !header.includes(name))) throw new Error('受信履歴の列構成を確認してください。');
-  const col = Object.fromEntries(columns.map(name => [name, header.indexOf(name)]));
+  const col = Object.fromEntries(header.map(name => [name, header.indexOf(name)]));
   const messages = [];
   for (const row of rows) {
     const get = name => row[col[name]];
     const event = get('イベントID'), user = get('送信者ID'), id = get('受信ID');
     if (get('経路') !== 'LINE' || get('環境') !== config.env || get('イベント種別') !== 'message' ||
-        get('受信経路詳細') !== '公式直接' || get('LINE送信元種別') !== 'user' ||
-        !LINE_USER.test(user) || get('会話ID') !== user || !EVENT_ID.test(event) || !EVENT_ID.test(id) ||
-        (config.test && user !== config.recipient)) continue;
+        !EVENT_ID.test(event) || !EVENT_ID.test(id)) continue;
+    const conversation = get('会話ID');
+    const group = includeGroups && !config.test && get('受信経路詳細') === '一般グループ' &&
+      get('LINE送信元種別') === 'group' && /^C[0-9a-f]{32}$/i.test(conversation) &&
+      conversation === get('LINEグループID') && col['転送受付'] !== undefined && !get('転送受付') &&
+      (!user || LINE_USER.test(user));
+    const direct = get('受信経路詳細') === '公式直接' && get('LINE送信元種別') === 'user' &&
+      LINE_USER.test(user) && conversation === user && (!config.test || user === config.recipient);
+    if (!group && !direct) continue;
     const kind = get('メッセージ種別');
     const file = String(get('元ファイル名') || '');
     const url = String(get('URL') || '');
@@ -114,7 +120,7 @@ function replyInbound_(book, config) {
       url:/^https:\/\/(?:drive|docs)\.google\.com\//.test(url) ? url : '',
       kind:'received', state:String(get('保存状態') || '')
     } : null;
-    messages.push({id, user, event, name: String(get('表示名') || ''), at: replyIso_(get('受信日時')),
+    messages.push({id, user, conversation, group, event, name: String(get('表示名') || ''), at: replyIso_(get('受信日時')),
       archive: String(get('原文ファイルID') || ''), driveFile: String(get('DriveファイルID') || ''),
       caseId: String(get('案件ID') || ''), attachment, text: String(get('本文') ||
         (attachment ? '' : '[' + (kind || 'メッセージ') + ']'))});
@@ -160,11 +166,11 @@ function replyReadPosition_(message) {
 function markReplyConversationRead(receiptId) {
   const config = replyConfig_();
   if (typeof receiptId !== 'string' || !EVENT_ID.test(receiptId)) throw new Error('受信IDが無効です。');
-  const messages = replyInbound_(replyWorkbook_(config), config);
+  const messages = replyInbound_(replyWorkbook_(config), config, true);
   const source = messages.find(message => message.id === receiptId && message.at);
   if (!source) throw new Error('既読の対象が見つかりません。');
   const properties = PropertiesService.getScriptProperties();
-  const key = replyReadKey_(config, source.user);
+  const key = replyReadKey_(config, source.conversation);
   const position = replyReadPosition_(source);
   const alreadySent = replyLock_(() => {
     const state = replyReadState_(properties.getProperty(key));
@@ -197,7 +203,7 @@ function markReplyConversationRead(receiptId) {
 function getReplyInbox(receiptId) {
   const config = replyConfig_();
   const book = replyWorkbook_(config);
-  const messages = replyInbound_(book, config);
+  const messages = replyInbound_(book, config, true);
   const source = messages.find(message => message.id === receiptId);
   const properties = PropertiesService.getScriptProperties();
   const values = properties.getProperties();
@@ -206,20 +212,20 @@ function getReplyInbox(receiptId) {
   const unread = new Map();
   const seen = new Map();
   for (const message of messages) {
-    const previous = latest.get(message.user);
-    if (!previous || message.at >= previous.at) latest.set(message.user, message);
+    const previous = latest.get(message.conversation);
+    if (!previous || message.at >= previous.at) latest.set(message.conversation, message);
     if (message.at <= readStart) continue;
-    if (!seen.has(message.user)) {
-      seen.set(message.user, replyReadState_(values[replyReadKey_(config, message.user)]).seen || '');
+    if (!seen.has(message.conversation)) {
+      seen.set(message.conversation, replyReadState_(values[replyReadKey_(config, message.conversation)]).seen || '');
     }
-    if (replyReadPosition_(message) > seen.get(message.user)) {
-      unread.set(message.user, (unread.get(message.user) || 0) + 1);
+    if (replyReadPosition_(message) > seen.get(message.conversation)) {
+      unread.set(message.conversation, (unread.get(message.conversation) || 0) + 1);
     }
   }
   const replyRows = replyHistory_(book, config).rows;
   const summaries = new Map(Array.from(latest, ([user, message]) => [user, {
-    id: message.id, label: replyLabel_(message), at: message.at, unread: unread.get(user) || 0,
-    preview: (message.text || message.attachment?.name || '').slice(0, 100)
+    id: message.id, label: message.group ? 'グループ · ' + replyGroupInfo_(config, message).name : replyLabel_(message), at: message.at, unread: unread.get(user) || 0,
+    preview: (message.group ? replyGroupSender_(config, message) + '：' : '') + (message.text || message.attachment?.name || '').slice(0, 100)
   }]));
   for (const {row} of replyRows) {
     const summary = summaries.get(row[R['会話ID']]);
@@ -232,10 +238,10 @@ function getReplyInbox(receiptId) {
   const conversations = Array.from(summaries.values())
     .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 150);
   if (!source) return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media};
-  const history = replyRows.filter(item => item.row[R['会話ID']] === source.user);
-  const incoming = messages.filter(message => message.user === source.user)
+  const history = replyRows.filter(item => item.row[R['会話ID']] === source.conversation);
+  const incoming = messages.filter(message => message.conversation === source.conversation)
     .sort((a, b) => replyReadPosition_(a).localeCompare(replyReadPosition_(b))).slice(-100)
-    .map(message => ({id: message.id, direction: 'in', at: message.at, text: message.text, attachment: message.attachment ?
+    .map(message => ({id: message.id, direction: 'in', sender: message.group ? replyGroupSender_(config, message) : '', at: message.at, text: message.text, attachment: message.attachment ?
       {...message.attachment, downloadable: !!message.attachment.url && /^[A-Za-z0-9_-]{1,150}$/.test(message.driveFile)} : null}));
   const outgoing = history.slice(-100).map(({row}) => ({
     id: row[R['送信ID']], direction: 'out', at: replyIso_(row[R['送信日時']] || row[R['記録日時']]),
@@ -244,8 +250,8 @@ function getReplyInbox(receiptId) {
     quoteText: row[R['引用']] === 'あり' ? messages.find(message => message.id === row[R['受信ID']])?.text.slice(0,100) || '' : ''
   }));
   return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media,
-    active: {id: source.id, latestId: latest.get(source.user).id,
-      label: replyLabel_(latest.get(source.user)), revision: replyVersion_(history),
+    active: {id: source.id, latestId: latest.get(source.conversation).id,
+      group: source.group, label: summaries.get(source.conversation).label, revision: replyVersion_(history),
       timeline: incoming.concat(outgoing).sort((a, b) => a.at.localeCompare(b.at)).slice(-100),
       unresolved: history.some(({row}) => ['処理中', '結果不明'].includes(row[R['状態']]))}};
 }
@@ -253,7 +259,7 @@ function getReplyInbox(receiptId) {
 function getReplyAttachmentDownload(receipt) {
   const config = replyConfig_();
   if (typeof receipt !== 'string' || !EVENT_ID.test(receipt)) throw new Error('受信ファイルを特定できません。');
-  const message = replyInbound_(replyWorkbook_(config), config).find(item => item.id === receipt);
+  const message = replyInbound_(replyWorkbook_(config), config, true).find(item => item.id === receipt);
   if (!message?.attachment?.url || !/^[A-Za-z0-9_-]{1,150}$/.test(message.driveFile)) {
     throw new Error('受信ファイルの保存先が確定していません。');
   }
@@ -292,6 +298,32 @@ function replyRequest_(config, path, payload, retryKey) {
     id: String(meta['x-line-request-id'] || '')};
 }
 
+function replyGroupInfo_(config, message, member = false) {
+  const id = message.conversation;
+  const path = 'group/' + id + (member ? '/member/' + message.user : '/summary');
+  const cache = CacheService.getScriptCache();
+  const key = 'reply-group:' + config.bot + ':' + path;
+  const fallback = {name: member ? '参加者' : id.slice(-6), avatar: ''};
+  try {
+    const cached = cache.get(key);
+    if (cached) return JSON.parse(cached);
+    const {code, body} = replyRequest_(config, path);
+    if (code === 200 && (member ? body.userId === message.user : body.groupId === id)) {
+      const url = String(body.pictureUrl || '');
+      const info = {name: (member ? body.displayName : body.groupName) || fallback.name,
+        avatar: /^https:\/\/(?:s?profile|obs)\.line-scdn\.net\/[A-Za-z0-9/_-]{1,700}$/.test(url) ? url : ''};
+      cache.put(key, JSON.stringify(info), 3600);
+      return info;
+    }
+    cache.put(key, JSON.stringify(fallback), 300);
+  } catch (_) {}
+  return fallback;
+}
+
+function replyGroupSender_(config, message) {
+  return message.name || (message.user ? replyGroupInfo_(config, message, true).name : '参加者');
+}
+
 function replyAvatarUrl_(config, user) {
   const cache = CacheService.getScriptCache();
   const key = 'reply-profile:v2:' + config.bot + ':' + user;
@@ -313,14 +345,14 @@ function getReplyAvatars(receipts) {
   if (!config.access || !Array.isArray(receipts) || receipts.length > 6 ||
       receipts.some(id => typeof id !== 'string' || !EVENT_ID.test(id))) return {};
   const requested = new Set(receipts);
-  const sources = replyInbound_(replyWorkbook_(config), config).filter(message => requested.has(message.id));
+  const sources = replyInbound_(replyWorkbook_(config), config, true).filter(message => requested.has(message.id));
   const lookup = new Map();
   for (const source of sources) {
-    if (lookup.has(source.user)) continue;
-    try { lookup.set(source.user, replyAvatarUrl_(config, source.user)); }
-    catch (_) { lookup.set(source.user, ''); }
+    if (lookup.has(source.conversation)) continue;
+    try { lookup.set(source.conversation, source.group ? replyGroupInfo_(config, source).avatar : replyAvatarUrl_(config, source.user)); }
+    catch (_) { lookup.set(source.conversation, ''); }
   }
-  return Object.fromEntries(sources.map(source => [source.id, lookup.get(source.user)]));
+  return Object.fromEntries(sources.map(source => [source.id, lookup.get(source.conversation)]));
 }
 
 function replyPushAllowed_(config) {

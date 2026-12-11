@@ -276,7 +276,7 @@
 
     function updateControls() {
       const busy = locked || loading;
-      const ready = model.active?.id === selected;
+      const ready = model.active?.id === selected && !model.active?.group;
       $('send').disabled = busy || !ready || !model.enabled || !!model.active?.unresolved;
       $('reload').disabled = busy;
       $('message').readOnly = busy;
@@ -474,6 +474,7 @@
       $('environment').textContent = model.env === 'test' ? 'テスト専用' : model.env === 'production' ? '本番' : '';
       const active = model.active;
       $('conversation-details').hidden = !active;
+      $('composer').hidden = !!active?.group;
       $('recipient').textContent = active?.label || '返信する相手を選択';
       $('recipient-avatar').replaceChildren();
       if (!active) return;
@@ -498,7 +499,11 @@
           bubble.append(quoted);
         }
         bubble.append(document.createTextNode(item.text));
-        if (incoming) row.append(avatar(avatarId, active.label));
+        if (incoming && active.group) {
+          const sender = document.createElement('small');
+          sender.textContent = item.sender;
+          stack.append(sender);
+        } else if (incoming) row.append(avatar(avatarId, active.label));
         if (item.text) stack.append(bubble);
         renderAttachment(item, stack);
         const meta = document.createElement('small');
@@ -525,7 +530,7 @@
         if (!incoming) row.append(meta);
         row.append(stack);
         if (incoming) row.append(meta);
-        if (incoming) row.append(menuButton(item.id,row));
+        if (incoming && !active.group) row.append(menuButton(item.id,row));
         timeline.append(row);
       }
       paintDraft();
@@ -565,7 +570,7 @@
         const changed = !background || JSON.stringify(next) !== JSON.stringify(model);
         model = next;
         if (changed) render();
-        if (!background) say(status || (model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
+        if (!background) say(status || (model.active?.group ? '閲覧専用です。返信はLINE公式アカウントアプリから行えます。' : model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
           model.enabled ? '' : '送信停止中。会話履歴を確認できます。'));
       } catch (error) {
         if (!background) say(error.message || '履歴を読み込めませんでした。');
@@ -593,7 +598,7 @@
       selected = id;
       $('shell').classList.add('open');
       refresh().then(() => {
-        if (focus && !navigator.maxTouchPoints) $('message').focus();
+        if (focus && !model.active?.group && !navigator.maxTouchPoints) $('message').focus();
       });
     }
 
@@ -669,7 +674,7 @@
     }
 
     async function submit() {
-      if (locked || loading || model.active?.id !== selected || !$('message').reportValidity()) return;
+      if (locked || loading || model.active?.group || model.active?.id !== selected || !$('message').reportValidity()) return;
       if (!model.enabled || model.active.unresolved) return;
       const target = model.active.label;
       const shareNotice = attached ? '\n添付は、リンクを知っている人が30日間開ける形式で送ります。' : '';
