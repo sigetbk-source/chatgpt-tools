@@ -505,11 +505,16 @@ function submitReply(request) {
       throw new Error('送信先チャネルの設定が一致しません。');
     }
     if (source.group) {
+      if (!request.groupLabel) {
+        throw new Error('送信していません。返信本文をコピーし、ブラウザでページを再読み込みしてから貼り直してください。');
+      }
       const current = replyRequest_(config, 'group/' + source.conversation + '/summary');
       if (current.code !== 200 || current.body.groupId !== source.conversation ||
           !current.body.groupName || current.body.groupName !== label || request.groupLabel !== 'グループ · ' + label) {
         CacheService.getScriptCache().remove('reply-group:' + config.bot + ':group/' + source.conversation + '/summary');
-        throw new Error('グループ名または参加状態を確認できません。画面を更新して宛先を確認してください。');
+        if (current.code !== 200 || current.body.groupId !== source.conversation || !current.body.groupName)
+          throw new Error('送信していません。LINEでグループの参加状態を確認できませんでした。');
+        throw new Error('送信していません。グループ名が変わりました。更新した宛先を確認してください。');
       }
     } else if (request.groupLabel) throw new Error('宛先を再確認してください。');
     const usedReply = thread.some(({row}) => row[R['受信ID']] === receipt && row[R['方法']] === 'Reply');

@@ -293,28 +293,31 @@ test('Chromeに渡す画面のスクリプトを構文解析できる', () => {
   assert.doesNotThrow(() => new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]));
 });
 
-test('返信の確認ダイアログは送信とキャンセルを区別する', async () => {
-  let close;
-  const message = {};
-  const dialog = {
-    open: false,
-    addEventListener: (event, callback) => { assert.equal(event, 'close'); close = callback; },
-    showModal: () => { dialog.open = true; }
-  };
-  const context = vm.createContext({$: id => id === 'send-confirmation' ? dialog : message});
-  vm.runInContext(html.split('    function confirmReplySend(message) {')[1].split('    async function submit() {')[0]
-    .replace(/^/, 'function confirmReplySend(message) {'), context);
-  const canceled = context.confirmReplySend('本人宛て');
-  assert.equal(message.textContent, '本人宛て');
-  assert.equal(await context.confirmReplySend('重複'), false);
-  dialog.open = false;
-  close();
-  assert.equal(await canceled, false);
-  const confirmed = context.confirmReplySend('本人宛て');
-  dialog.returnValue = 'send';
-  dialog.open = false;
-  close();
-  assert.equal(await confirmed, true);
+test('個人とグループは確認なしで一度だけ送信し、宛先を維持する', async () => {
+  assert.doesNotMatch(html,/send-confirmation|confirmReplySend/);
+  for (const group of [true,false]) {
+    const calls=[];
+    const field={value:'本文',reportValidity:()=>true};
+    const ctx=vm.createContext({
+      locked:false,loading:false,selected:'a',attached:null,quoteSelected:false,draftId:operation,
+      model:{enabled:true,active:{id:'a',latestId:'a',group,label:'グループ · 制作班',revision:''}},
+      $:()=>field,say(){},updateControls(){},resetAttachment(){},refresh(){},
+      call(name,data){calls.push([name,data]);return Promise.resolve({state:'API受付成功'});}
+    });
+    vm.runInContext(html.slice(html.indexOf('    async function submit()'),html.indexOf("    $('composer').onsubmit")),ctx);
+    await Promise.all([ctx.submit(),ctx.submit()]);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0][0],'submitReply');
+    assert.equal(calls[0][1].groupLabel,group?'グループ · 制作班':'');
+    assert.equal(field.value,'');
+  }
+});
+
+test('旧画面からグループ名なしで送信した場合は履歴作成前に再読み込みを案内する',()=>{
+  const {ctx,send,calls,saved}=groupFixture();
+  assert.throws(()=>ctx.submitReply({...send,groupLabel:undefined}),/本文をコピー/);
+  assert.equal(saved.length,0);
+  assert.ok(!calls.some(c=>c.endpoint.startsWith('message/')));
 });
 
 test('未読の起点を初回表示時に保存し、既存の受信を未読に数えない', () => {
