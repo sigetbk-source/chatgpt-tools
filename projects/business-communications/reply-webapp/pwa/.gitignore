@@ -1,0 +1,4 @@
+assets.mjs
+dist.mjs
+*.png
+.wrangler/

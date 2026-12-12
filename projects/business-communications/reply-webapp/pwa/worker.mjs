@@ -1,0 +1,95 @@
+import {makeVapid, sendPush, pushEndpoint} from './push.mjs';
+import assets from './assets.mjs';
+
+const cookie = '__Host-reply';
+function response(body, status=200, headers={}) {
+  return new Response(body, {status, headers:{'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+    'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY',
+    'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src https: data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+    'Content-Type':'application/json', ...headers}});
+}
+async function rpc(env, data) {
+  const res = await fetch(env.GAS_API,{method:'POST',body:JSON.stringify(data),redirect:'follow'});
+  if (!res.ok) throw Error();
+  return res.json();
+}
+async function vapid(store) {
+  const found = await store.get('vapid');
+  if (found) return found.json();
+  const next = await makeVapid();
+  if (await store.put('vapid',JSON.stringify(next),{onlyIf:{etagDoesNotMatch:'*'}})) return next;
+  return (await store.get('vapid')).json();
+}
+async function deviceId(token) {
+  const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+  return 'devices/'+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function handle(request,env) {
+  const {origin,pathname} = new URL(request.url);
+  const token = request.headers.get('cookie')?.match(/(?:^|; *)__Host-reply=([a-f0-9-]{72})(?:;|$)/i)?.[1];
+  const denied = () => response('{"unauthorized":true}',401,{'Set-Cookie':cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});
+  if (request.method==='GET') {
+    if (pathname==='/push/key' && token) return response(JSON.stringify({key:(await vapid(env.STATE)).key}));
+    const file = pathname==='/' && !token ? '/register' : pathname;
+    if (!Object.hasOwn(assets,file)) return response('{}',404);
+    const [type,body] = assets[file];
+    return response(type==='image/png'?Uint8Array.from(atob(body),c=>c.charCodeAt(0)):body,200,{'Content-Type':type});
+  }
+  if (request.method!=='POST' || request.headers.get('origin')!==origin || request.headers.get('X-Reply-App')!=='1') return response('{}',403);
+  const input = await request.json();
+  if (pathname==='/pair') {
+    const result = await rpc(env,{name:'pair',code:input.code});
+    if (!result.session) return denied();
+    await env.STATE.put(await deviceId(result.session),JSON.stringify({monitor:result.monitor,until:Date.now()+5184000000}));
+    return response('{}',200,{'Set-Cookie':cookie+'='+result.session+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=5184000'});
+  }
+  if (!token) return denied();
+  if (pathname==='/api') {
+    if (['pair','badge'].includes(input.name)) return response('{}',403);
+    const result = await rpc(env,{name:input.name,args:input.args,token});
+    return result.unauthorized ? denied() : response(JSON.stringify(result));
+  }
+  if (pathname==='/push/subscribe') {
+    const key = await deviceId(token);
+    const obj = await env.STATE.get(key);
+    if (!obj) return denied();
+    const device = await obj.json();
+    if ((await rpc(env,{name:'badge',token:device.monitor})).unauthorized) return denied();
+    pushEndpoint(input.endpoint);
+    if (!input.keys?.auth || !input.keys?.p256dh || JSON.stringify(input).length>4096) return response('{}',400);
+    device.subscription=input;
+    await env.STATE.put(key,JSON.stringify(device));
+    return response('{}');
+  }
+  return response('{}',404);
+}
+async function poll(env) {
+  const store=env.STATE;
+  const {objects}=await store.list({prefix:'devices/'});
+  for (const {key} of objects) {
+    try {
+      const obj=await store.get(key);
+      const device=await obj.json();
+      if (device.until<=Date.now()) { await store.delete(key); continue; }
+      if (!device.subscription) continue;
+      const result=await rpc(env,{name:'badge',token:device.monitor});
+      if (result.unauthorized) { await store.delete(key); continue; }
+      const value=result.value;
+      if (!value || (device.last?.latest===value.latest && device.last.unread===value.unread)) continue;
+      if (value.unread || device.last?.unread) {
+        const res=await sendPush(await vapid(store),device.subscription,{unread:value.unread},env.CONTACT);
+        if ([404,410].includes(res.status)) delete device.subscription;
+        else if (!res.ok) continue;
+      }
+      device.last=value;
+      await store.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
+    } catch { console.warn('Notification sync deferred'); }
+  }
+}
+export default {
+  async fetch(request,env) {
+    try { return await handle(request,env); }
+    catch { return response('{"error":"接続できません。時間をおいて再度お試しください。"}',502); }
+  },
+  scheduled(event,env,ctx) { ctx.waitUntil(poll(env)); }
+};

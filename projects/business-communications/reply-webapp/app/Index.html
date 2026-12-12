@@ -110,7 +110,7 @@
 </head>
 <body>
   <header class="topbar"><h1>業務連絡の返信</h1><div class="topbar-actions">
-    <small id="environment"></small><button id="record-history" type="button">記録</button>
+    <button type="button" id="pair">端末</button><small id="environment"></small><button id="record-history" type="button">記録</button>
   </div></header>
   <p id="record-status" role="status" aria-live="polite"></p>
   <main class="shell" id="shell">
@@ -161,6 +161,35 @@
     const call = (name, ...args) => new Promise((resolve,reject) =>
       google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[name](...args));
 
+    // GAS_ONLY_START
+    $('pair').onclick = () => {
+      const d = document.createElement('dialog');
+      d.style.cssText = 'max-width:min(92vw,410px);border:1px solid #ccd5de;border-radius:16px;color:#222d39';
+      d.innerHTML = '<h2>端末登録</h2><p>コードは5分間、1回だけ使えます。返信アプリに貼り付けてください。</p><input aria-label="登録コード" style="width:100%;padding:8px" readonly hidden><p role="status"></p><form method="dialog"><button type="button">コード発行</button> <button type="button">全端末を解除</button> <button>閉じる</button></form>';
+      const input = d.querySelector('input'), status = d.querySelector('[role=status]');
+      const [issue,revoke] = d.querySelectorAll('button');
+      async function run(action) {
+        issue.disabled = revoke.disabled = true;
+        input.hidden = true;
+        status.textContent = '処理中…';
+        try {
+          const code = await call('manageReplyDevices', action);
+          status.textContent = code ? 'コードをコピーしてください。' : '登録をすべて解除しました。';
+          if (code) { input.value = code; input.hidden = false; input.select(); }
+        } catch (e) { status.textContent = e.message; }
+        finally { issue.disabled = revoke.disabled = false; }
+      }
+      issue.onclick = () => run('登録');
+      revoke.onclick = () => {
+        if (revoke.textContent === '解除を確定') return run('解除');
+        revoke.textContent = '解除を確定';
+        status.textContent = 'すべての端末で再登録が必要になります。';
+      };
+      d.onclose = () => d.remove();
+      document.body.append(d);
+      d.showModal();
+    };
+    // GAS_ONLY_END
     const avatars = new Map(), avatarQueue = new Set();
     let fetchingAvatars = false;
     const avatarObserver = new IntersectionObserver(entries => {
@@ -560,6 +589,7 @@
         const next = await call('getReplyInbox', selected);
         const changed = !background || JSON.stringify(next) !== JSON.stringify(model);
         model = next;
+        window.updateUnreadBadge?.(next.totalUnread);
         if (changed) render();
         if (!background) say(status || (model.active?.unresolved ? '結果未確認の返信があります。LINE側の履歴を確認してください。' :
           model.enabled ? '' : '送信停止中。会話履歴を確認できます。'));

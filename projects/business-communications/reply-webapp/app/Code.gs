@@ -1,3 +1,4 @@
+let pwaVerified_ = false;
 const REPLY_TAB = '返信履歴';
 const REPLY_PREVIOUS_COLUMNS = ['送信ID', '環境', '受信ID', '会話ID', '案件ID', '宛先表示名', '本文', '方法', '状態',
   '記録日時', '送信日時', 'LINE受付ID', 'HTTP', '操作者'];
@@ -11,7 +12,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 function replyConfig_() {
   const p = PropertiesService.getScriptProperties().getProperties();
-  const who = Session.getActiveUser().getEmail().toLowerCase();
+  const who = (pwaVerified_ ? Session.getEffectiveUser() : Session.getActiveUser()).getEmail().toLowerCase();
   if (!who || who !== String(p.REPLY_OWNER_EMAIL || '').trim().toLowerCase() ||
       who !== Session.getEffectiveUser().getEmail().toLowerCase()) throw new Error('この画面を開く権限がありません。');
   const env = p.REPLY_ENV;
@@ -206,6 +207,10 @@ function replyQuotePreview_(item) {
 }
 
 function getReplyInbox(receiptId) {
+  return replyInbox_(receiptId, false);
+}
+
+function replyInbox_(receiptId, countsOnly) {
   const config = replyConfig_();
   const book = replyWorkbook_(config);
   const messages = replyInbound_(book, config, true);
@@ -227,6 +232,8 @@ function getReplyInbox(receiptId) {
       unread.set(message.conversation, (unread.get(message.conversation) || 0) + 1);
     }
   }
+  const totalUnread = [...unread.values()].reduce((sum, n) => sum + n, 0);
+  if (countsOnly) return {unread: totalUnread, latest: messages.reduce((at, m) => at > m.at ? at : m.at, '')};
   const replyRows = replyHistory_(book, config).rows;
   const summaries = new Map(Array.from(latest, ([user, message]) => [user, {
     id: message.id, label: message.group ? 'グループ · ' + replyGroupInfo_(config, message).name : replyLabel_(message), at: message.at, unread: unread.get(user) || 0,
@@ -242,7 +249,7 @@ function getReplyInbox(receiptId) {
   }
   const conversations = Array.from(summaries.values())
     .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 150);
-  if (!source) return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media};
+  if (!source) return {conversations, totalUnread, env: config.env, enabled: config.enabled, attachments: !!config.media};
   const history = replyRows.filter(item => item.row[R['会話ID']] === source.conversation);
   const members = new Map();
   function participant(message) {
@@ -262,7 +269,7 @@ function getReplyInbox(receiptId) {
     attachment: replyAttachmentHistory_(row),
     quoteText: row[R['引用']] === 'あり' ? replyQuotePreview_(incoming.find(message => message.id === row[R['受信ID']])) : ''
   }));
-  return {conversations, env: config.env, enabled: config.enabled, attachments: !!config.media,
+  return {conversations, totalUnread, env: config.env, enabled: config.enabled, attachments: !!config.media,
     active: {id: source.id, latestId: latest.get(source.conversation).id,
       group: source.group, label: summaries.get(source.conversation).label, revision: replyVersion_(history),
       timeline: incoming.concat(outgoing).sort((a, b) => a.at.localeCompare(b.at)).slice(-100),
