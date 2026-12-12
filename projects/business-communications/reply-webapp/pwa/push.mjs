@@ -91,8 +91,8 @@ export class PushDeliveryError extends Error {
   }
 }
 
-async function sendApplePush(url, headers, body) {
-  // Apple's Web Push endpoint accepts HTTP/1.1. Use its TLS socket directly.
+async function sendSocketPush(url, headers, body) {
+  // Send once over TLS to the validated Web Push endpoint.
   const socket = connect({hostname: url.hostname, port: 443}, {secureTransport: 'on'});
   void socket.closed.catch(() => {});
   const request = [
@@ -106,16 +106,16 @@ async function sendApplePush(url, headers, body) {
   let timeout;
   try {
     const deadline = new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error('Apple Web Push timed out')), 12000);
+      timeout = setTimeout(() => reject(new Error('Web Push timed out')), 12000);
     });
-    return await Promise.race([deadline, exchangeApplePush(socket, request, body)]);
+    return await Promise.race([deadline, exchangeSocketPush(socket, request, body)]);
   } finally {
     clearTimeout(timeout);
     void socket.close().catch(() => {});
   }
 }
 
-async function exchangeApplePush(socket, request, body) {
+async function exchangeSocketPush(socket, request, body) {
   await socket.opened;
   const writer = socket.writable.getWriter();
   try {
@@ -130,16 +130,16 @@ async function exchangeApplePush(socket, request, body) {
   try {
     while (true) {
       const {value, done} = await reader.read();
-      if (done) throw new Error('Apple Web Push closed without a response');
+      if (done) throw new Error('Web Push closed without a response');
       header += decoder.decode(value, {stream:true});
       let end;
       while ((end = header.indexOf('\r\n\r\n')) !== -1) {
         const status = Number(/^HTTP\/1\.[01] ([1-5][0-9]{2})(?: |\r)/.exec(header)?.[1]);
-        if (!status) throw new Error('Invalid Apple Web Push response');
+        if (!status) throw new Error('Invalid Web Push response');
         if (status >= 200) return new Response(null, {status});
         header = header.slice(end + 4);
       }
-      if (header.length > 16384) throw new Error('Apple Web Push response headers too large');
+      if (header.length > 16384) throw new Error('Web Push response headers too large');
     }
   } finally {
     reader.releaseLock();
@@ -167,8 +167,8 @@ export async function sendPush(vapid, subscription, payload, subject) {
     TTL: '300',
   };
   try {
-    if (url.hostname === 'push.apple.com' || url.hostname.endsWith('.push.apple.com')) {
-      return await sendApplePush(url, headers, body);
+    if (url.hostname === 'fcm.googleapis.com' || url.hostname === 'push.apple.com' || url.hostname.endsWith('.push.apple.com')) {
+      return await sendSocketPush(url, headers, body);
     }
     return await fetch(url.href, {method:'POST', redirect:'error', headers, body});
   } catch (cause) {
