@@ -49,7 +49,7 @@ async function handle(request,env) {
     const result = await rpc(env,{name:input.name,args:input.args,token});
     return result.unauthorized ? denied() : response(JSON.stringify(result));
   }
-  if (pathname==='/push/subscribe' || pathname==='/push/test') {
+  if (['/push/subscribe','/push/test','/push/check'].includes(pathname)) {
     const key = await deviceId(token);
     const obj = await env.STATE.get(key);
     if (!obj) return denied();
@@ -62,7 +62,8 @@ async function handle(request,env) {
     }
     if (status.unauthorized) return denied();
     if (!status.value) return response(JSON.stringify({error:'未読数を取得できません。'}),502);
-    const unread = status.value.unread;
+    const {unread,latest} = status.value;
+    if (pathname==='/push/check') return response(JSON.stringify({unread,latest}));
     if (pathname==='/push/test') {
       if (!device.subscription) return response(JSON.stringify({error:'通知の登録がありません。'}),409);
       if (Date.now()-(device.lastTest || 0)<15000) {
@@ -100,7 +101,7 @@ async function handle(request,env) {
       const saved = await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
       if (!saved) return response(JSON.stringify({error:'設定を更新中です。再度お試しください。'}),409);
     }
-    return response(JSON.stringify({unread}));
+    return response(JSON.stringify({unread,latest}));
   }
   return response('{}',404);
 }
@@ -118,7 +119,7 @@ async function poll(env) {
       const value=result.value;
       if (!value || (device.last?.latest===value.latest && device.last.unread===value.unread)) continue;
       if (value.unread || device.last?.unread) {
-        const res=await sendPush(await vapid(store),device.subscription,{unread:value.unread},env.CONTACT);
+        const res=await sendPush(await vapid(store),device.subscription,{unread:value.unread,latest:value.latest},env.CONTACT);
         if ([404,410].includes(res.status)) delete device.subscription;
         else if (!res.ok) continue;
       }

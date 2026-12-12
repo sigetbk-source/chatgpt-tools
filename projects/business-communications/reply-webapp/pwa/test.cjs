@@ -21,3 +21,39 @@ test('one-time owner pairing, scoped credentials, revocation',()=>{
   assert.ok(rpc(req).unauthorized);
   assert.ok(rpc({name:'badge',token:monitor}).unauthorized);
 });
+
+test('Mac fallback alerts on new mail, coalesces push and ignores read decreases',async()=>{
+  const events={}, alerts=[], checks=[];
+  let interval, box={unread:0,latest:'a'};
+  const reg={
+    pushManager:{getSubscription:async()=>({})},
+    active:{postMessage:data=>events.message({data,waitUntil:p=>checks.push(p)})},
+    getNotifications:async()=>alerts.slice(-1),
+    showNotification:async(_,options)=>alerts.push(options)
+  };
+  const ctx={window:{Notification:{}}, Notification:{permission:'granted'},
+    document:{createElement:()=>({style:{},setAttribute(){}}),querySelector:()=>({prepend(){},after(){}})},
+    navigator:{platform:'MacIntel',serviceWorker:{register:async()=>{},ready:Promise.resolve(reg),addEventListener(){}}},
+    self:{registration:reg,addEventListener:(k,f)=>events[k]=f},
+    setInterval:fn=>{interval=fn;return 1},atob,Uint8Array,
+    fetch:async path=>({ok:true,json:async()=>path==='/push/key'?{key:'AAAA'}:box})};
+  for (const file of ['sw.js','client.js']) vm.runInNewContext(fs.readFileSync(__dirname+'/'+file,'utf8'),ctx);
+  await new Promise(r=>setImmediate(r));
+  const poll=async()=>{await interval();await Promise.all(checks)};
+  const push=()=>events.push({data:{json:()=>box},waitUntil:p=>p});
+  await poll();
+  assert.equal(alerts.length,0);
+  box={unread:2,latest:'b'};
+  await poll();
+  assert.equal(alerts[0].renotify,true);
+  await push();
+  assert.equal(alerts[1].silent,true);
+  box={unread:1,latest:'b'};
+  await poll();
+  assert.equal(alerts.length,2);
+  box={unread:1,latest:'c'};
+  await push();
+  await poll();
+  assert.equal(alerts.length,3);
+  assert.equal(alerts[2].renotify,true);
+});

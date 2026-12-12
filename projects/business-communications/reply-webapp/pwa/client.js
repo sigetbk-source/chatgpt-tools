@@ -61,9 +61,35 @@
     } finally { button.disabled = false; }
   }
 
+  // An open Mac app can still alert when the browser push channel is offline.
+  let lastInbox, polling = false, pollTimer;
+  async function checkMacInbox() {
+    if (polling || Notification.permission !== 'granted') return;
+    polling = true;
+    try {
+      const next = await pushRequest('/push/check', {});
+      await window.updateUnreadBadge(next.unread);
+      if (next.unread && (next.latest > lastInbox.latest || next.unread > lastInbox.unread)) {
+        const reg = await navigator.serviceWorker.ready;
+        if (!reg.active) return;
+        reg.active.postMessage({type:'mac-inbox',unread:next.unread,latest:next.latest});
+        report('新着の業務連絡があります。未読 ' + next.unread + ' 件');
+      } else if (!next.unread && status.textContent.startsWith('新着の業務連絡')) {
+        status.hidden = true;
+      }
+      lastInbox = next;
+    } catch (e) {
+      if (e.status === 401) clearInterval(pollTimer);
+    } finally { polling = false; }
+  }
+
   async function saveSubscription() {
     const result = await pushRequest('/push/subscribe', subscription);
     registered = true;
+    if (navigator.platform === 'MacIntel' && !navigator.maxTouchPoints && !pollTimer) {
+      lastInbox = result;
+      pollTimer = setInterval(checkMacInbox, 45000);
+    }
     button.textContent = '通知テスト';
     window.updateUnreadBadge(result.unread ?? count);
   }
