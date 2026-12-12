@@ -157,3 +157,9 @@ Macの既定アプリで開く場合は、Driveプレビューの「アプリで
 - 従来の本人専用デプロイを維持する。同一スクリプトに app/ReplyPwa.gs を含め、API用に実行者を所有者とする別デプロイを作成する。匿名アクセス時も有効な登録コードまたは端末資格情報のあるPOSTだけ処理する。GETには従来の所有者確認を適用。セッションはSecure、HttpOnly、SameSite=Strict。端末紛失時は全端末を解除する。
 - pwa 内で Python 3 と Pillow により python3 icons.py を実行し、Node 22以降で node build.mjs を実行。非公開の専用R2を STATE として接続する。Workerのシークレット GAS_API にAPI側デプロイ先、CONTACT にWeb Pushの連絡先を設定。wrangler.toml でデプロイする。資格情報・デプロイ先・購読情報はGitや台帳に残さない。切り戻しはWorkerの定期実行停止、全端末解除、API版のアーカイブ、本人用を旧版に戻す順。
 - node --test test_reply.cjs pwa/test.cjs で既存の返信処理と端末登録を検査。実機での通知と公開確認は別途行う。
+
+#### Macからの公開
+
+- 本人用のv9と端末認証用のv10は別デプロイ。v10の「ウェブアプリ」URLだけを使用する。
+- ビルド後に pwa ディレクトリで `python3 deploy.py` を実行する（Python 3.9以降）。対象アカウントに限定した Workers Scripts 編集、Workers R2 Storage 編集の短期トークンを使用。Macの端末でURLとトークンを非表示入力し、終了後はトークンを無効にする。キーをファイルや引数に置かない。
+- 公開前にサブドメインと既存の添付配信を照合する。既存の受信・添付Workerは変更しない。同名のWorkerは専用バケットが紐付いた場合のみ更新する。

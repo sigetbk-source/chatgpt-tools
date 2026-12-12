@@ -2,3 +2,4 @@ assets.mjs
 dist.mjs
 *.png
 .wrangler/
+__pycache__/
