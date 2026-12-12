@@ -68,13 +68,43 @@
     window.updateUnreadBadge(result.unread ?? count);
   }
 
+  let pendingTest, timer;
+  navigator.serviceWorker.addEventListener('message', ({data}) => {
+    if (!pendingTest || data?.type !== 'push-test-result' || data.testId !== pendingTest) return;
+    pendingTest = null;
+    clearTimeout(timer);
+    report(data.error ? '端末で受信済み。通知の表示に失敗（' + data.error + '）'
+      : '端末で受信済み。ブラウザが表示要求を受理しました。バナーが出ない場合は通知センターを確認してください。');
+  });
+
+  async function checkLocalDisplay(id) {
+    if (pendingTest !== id) return;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      if (pendingTest !== id) return;
+      await reg.showNotification('公式LINE返信', {
+        body:'端末内の表示テストです。プッシュ受信は未確認です。',
+        tag:'local-test',renotify:true
+      });
+      if (pendingTest === id) report('プッシュ受信を確認できません。端末内の表示テストを実行しました。');
+    } catch (e) {
+      if (pendingTest === id) report('プッシュ受信未確認。端末内の表示テストも失敗（' + e.name + '）');
+    }
+  }
+
   button.onclick = async () => {
     if (!publicKey) return prepare();
     button.disabled = true;
     try {
       if (registered && Notification.permission === 'granted') {
-        const result = await pushRequest('/push/test', {});
-        report('通知サービスがテスト通知を受け付けました。未読 ' + result.unread + ' 件');
+        clearTimeout(timer);
+        const testId = pendingTest = crypto.randomUUID();
+        report('テスト通知を送信中…');
+        const result = await pushRequest('/push/test', {testId});
+        if (pendingTest === testId) {
+          report('通知サービス受付済み。端末の受信を確認中…（最大15秒）');
+          timer = setTimeout(() => checkLocalDisplay(testId), 15000);
+        }
         await window.updateUnreadBadge(result.unread);
       } else {
         if (Notification.permission === 'denied') {

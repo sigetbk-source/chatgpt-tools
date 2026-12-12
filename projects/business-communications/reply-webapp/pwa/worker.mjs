@@ -71,9 +71,10 @@ async function handle(request,env) {
       device.lastTest = Date.now();
       const reserved = await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
       if (!reserved) return response(JSON.stringify({error:'設定を更新中です。再度お試しください。'}),409);
+      const testId = typeof input.testId === 'string' && /^[a-f0-9-]{36}$/.test(input.testId) ? input.testId : undefined;
       let sent;
       try {
-        sent = await sendPush(await vapid(env.STATE),device.subscription,{unread,test:true},env.CONTACT);
+        sent = await sendPush(await vapid(env.STATE),device.subscription,{unread,test:true,testId},env.CONTACT);
       } catch (error) {
         const message = error instanceof PushDeliveryError ? error.message : '通知の送信準備に失敗しました（PUSH_PREPARE）。';
         return response(JSON.stringify({error:message}),502);
