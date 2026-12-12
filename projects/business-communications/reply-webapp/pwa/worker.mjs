@@ -49,17 +49,46 @@ async function handle(request,env) {
     const result = await rpc(env,{name:input.name,args:input.args,token});
     return result.unauthorized ? denied() : response(JSON.stringify(result));
   }
-  if (pathname==='/push/subscribe') {
+  if (pathname==='/push/subscribe' || pathname==='/push/test') {
     const key = await deviceId(token);
     const obj = await env.STATE.get(key);
     if (!obj) return denied();
     const device = await obj.json();
-    if ((await rpc(env,{name:'badge',token:device.monitor})).unauthorized) return denied();
+    const status = await rpc(env,{name:'badge',token:device.monitor});
+    if (status.unauthorized) return denied();
+    if (!status.value) return response(JSON.stringify({error:'未読数を取得できません。'}),502);
+    const unread = status.value.unread;
+    if (pathname==='/push/test') {
+      if (!device.subscription) return response(JSON.stringify({error:'通知の登録がありません。'}),409);
+      if (Date.now()-(device.lastTest || 0)<15000) {
+        return response(JSON.stringify({error:'15秒おいてから再度お試しください。'}),429);
+      }
+      device.lastTest = Date.now();
+      const reserved = await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
+      if (!reserved) return response(JSON.stringify({error:'設定を更新中です。再度お試しください。'}),409);
+      const sent = await sendPush(await vapid(env.STATE),device.subscription,{unread,test:true},env.CONTACT);
+      const errors = {
+        401:'通知サービスが認証を拒否しました（401）。',
+        403:'通知サービスが認証を拒否しました（403）。',
+        404:'通知登録の期限切れです（404）。「通知を再登録」を押してください。',
+        410:'通知登録の期限切れです（410）。「通知を再登録」を押してください。'
+      };
+      if ([404,410].includes(sent.status)) {
+        delete device.subscription;
+        await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:reserved.etag}});
+      }
+      if (!sent.ok) return response(JSON.stringify({error:errors[sent.status] || '通知サービスでエラーが発生しました（' + sent.status + '）。'}),[404,410].includes(sent.status) ? 410 : 502);
+      return response(JSON.stringify({unread}));
+    }
     pushEndpoint(input.endpoint);
     if (!input.keys?.auth || !input.keys?.p256dh || JSON.stringify(input).length>4096) return response('{}',400);
-    device.subscription=input;
-    await env.STATE.put(key,JSON.stringify(device));
-    return response('{}');
+    if (JSON.stringify(device.subscription) !== JSON.stringify(input)) {
+      device.subscription = input;
+      delete device.last;
+      const saved = await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
+      if (!saved) return response(JSON.stringify({error:'設定を更新中です。再度お試しください。'}),409);
+    }
+    return response(JSON.stringify({unread}));
   }
   return response('{}',404);
 }

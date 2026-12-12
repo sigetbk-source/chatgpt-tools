@@ -21,7 +21,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def publish(account, token, api, code):
     if not re.fullmatch(r"[0-9a-f]{32}", account):
         raise ValueError("アカウントIDを確認してください。")
-    if not re.fullmatch(r"https://script\.google\.com/macros/s/[-_a-zA-Z0-9]+/exec", api):
+    if api is not None and not re.fullmatch(r"https://script\.google\.com/macros/s/[-_a-zA-Z0-9]+/exec", api):
         raise ValueError("PWA APIのウェブアプリURLを確認してください。")
     opener = urllib.request.build_opener(NoRedirect)
     base = "https://api.cloudflare.com/client/v4/accounts/" + account
@@ -48,6 +48,8 @@ def publish(account, token, api, code):
         bindings = call(SCRIPT + "/settings")["bindings"]
         if not any(b.get("name") == "STATE" and b.get("bucket_name") == BUCKET for b in bindings):
             raise RuntimeError("同名の別アプリがあるため中止しました。")
+    if api is None and NAME not in workers:
+        raise RuntimeError("更新対象のWorkerがありません。")
     origin = f"https://{NAME}.{sub}.workers.dev"
     buckets = call("/r2/buckets")["buckets"]
     if not any(b["name"] == BUCKET for b in buckets):
@@ -56,6 +58,9 @@ def publish(account, token, api, code):
         "bindings": [{"name": "STATE", "type": "r2_bucket", "bucket_name": BUCKET},
                      {"name": "GAS_API", "type": "secret_text", "text": api},
                      {"name": "CONTACT", "type": "plain_text", "text": origin}]}
+    if api is None:
+        metadata["bindings"] = [{"name": name, "type": "inherit"} for name in ("STATE", "GAS_API", "CONTACT")]
+        metadata["bindings_inherit"] = "strict"
     boundary = secrets.token_hex(16)
     def part(name, mime, value):
         head = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'
@@ -64,8 +69,9 @@ def publish(account, token, api, code):
                part("worker.mjs", "application/javascript+module", code) +
                f"--{boundary}--\r\n".encode())
     call(SCRIPT, "PUT", payload, "multipart/form-data; boundary=" + boundary)
-    call(SCRIPT + "/subdomain", "POST", {"enabled": True, "previews_enabled": False})
-    call(SCRIPT + "/schedules", "PUT", [{"cron": "* * * * *"}])
+    if api is not None:
+        call(SCRIPT + "/subdomain", "POST", {"enabled": True, "previews_enabled": False})
+        call(SCRIPT + "/schedules", "PUT", [{"cron": "* * * * *"}])
     print("公開設定完了。初回の反映には時間がかかることがあります。")
     print(origin)
 
@@ -76,7 +82,8 @@ def main():
     code = Path(__file__).with_name("dist.mjs").read_bytes()
     address = input("本番CloudflareのアカウントホームURLまたはアカウントID: ").strip()
     account = address.removeprefix("https://dash.cloudflare.com/").split("/")[0]
-    api = getpass.getpass("Apps ScriptのPWA API（v10）のウェブアプリURL（非表示）: ").strip()
+    update_only = sys.argv[1:] == ["--update"]
+    api = None if update_only else getpass.getpass("Apps ScriptのPWA API（v10）のウェブアプリURL（非表示）: ").strip()
     token = getpass.getpass("Cloudflare APIトークン（非表示）: ").strip()
     publish(account, token, api, code)
 
