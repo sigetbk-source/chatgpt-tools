@@ -24,60 +24,12 @@ async function deviceId(token) {
   const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
   return 'devices/'+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
-// Only registered browser sessions may read previews. Scheduled checks retain
-// their count-only monitor credential. No message content goes into R2.
-function previewText(value, limit) {
-  const chars = Array.from(String(value || '').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim());
-  return chars.slice(0,limit).join('') + (chars.length > limit ? '…' : '');
-}
-function previewBody(value) {
-  const raw = previewText(value,100);
-  const media = {image:'画像',video:'動画',audio:'音声',sticker:'スタンプ',file:'ファイル',location:'位置情報'};
-  const match = /^\[(image|video|audio|sticker|file|location)\]$/i.exec(raw);
-  if (match) return media[match[1].toLowerCase()]+'を送信しました';
-  if (/^受信(画像|動画|音声|ファイル)$/.test(raw)) return raw.slice(2)+'を送信しました';
-  if (/^\S+\.(png|jpe?g|webp|heic|gif)$/i.test(raw)) return '画像を送信しました';
-  if (/^\S+\.(pdf|docx?|xlsx?|zip|txt|pptx?|prproj)$/i.test(raw)) return 'ファイルを送信しました（'+raw+'）';
-  return raw || 'メッセージが届きました';
-}
-async function inboxPreviews(env,token,latest,since) {
-  const result = await rpc(env,{name:'getReplyInbox',args:[''],token});
-  if (result.unauthorized) return null;
-  const rows = (result.value?.conversations || []).filter(c => c.unread > 0 &&
-    /^[A-Za-z0-9_-]{1,80}$/.test(c.id) && (Date.parse(c.at) === Date.parse(latest) || (since && Date.parse(c.at) > Date.parse(since) && Date.parse(c.at) < Date.parse(latest))));
-  const notices = await Promise.all(rows.slice(0,5).map(async row => {
-    const group = row.label.startsWith('グループ · ');
-    let text = row.preview, sender = '';
-    // A summary may show an outgoing reply. For earlier rows check against
-    // the incoming event before including any text in the notification.
-    if (Date.parse(row.at) !== Date.parse(latest)) {
-      const detail = await rpc(env,{name:'getReplyInbox',args:[row.id],token}).catch(()=>({}));
-      const item = detail.value?.active?.timeline?.find(m=>m.direction==='in' && m.id===row.id);
-      if (!item || item.at <= since || item.at > latest) return null;
-      sender = item.sender || '';
-      text = item.text || item.attachment?.name;
-    } else if (group) {
-      const split = text.indexOf('：');
-      if (split > 0) { sender = text.slice(0,split); text = text.slice(split+1); }
-    }
-    const title = previewText(group ? row.label.slice('グループ · '.length) : row.label,60);
-    return {id:row.id,title:title || '公式LINE返信',
-      body:(group ? previewText(sender || '参加者',40)+'：' : '') + previewBody(text)};
-  }));
-  return notices.filter(Boolean);
-}
 async function handle(request,env) {
   const {origin,pathname} = new URL(request.url);
   const token = request.headers.get('cookie')?.match(/(?:^|; *)__Host-reply=([a-f0-9-]{72})(?:;|$)/i)?.[1];
   const denied = () => response('{"unauthorized":true}',401,{'Set-Cookie':cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});
   if (request.method==='GET') {
     if (pathname==='/push/key' && token) return response(JSON.stringify({key:(await vapid(env.STATE)).key}));
-    if (pathname==='/push/preview' && token && request.headers.get('X-Reply-App')==='1') {
-      const latest=request.headers.get('X-Latest'), since=request.headers.get('X-Since');
-      if (!Number.isFinite(Date.parse(latest))) return response('{}',400);
-      const notices = await inboxPreviews(env,token,latest,Number.isFinite(Date.parse(since)) && since<latest ? since : '');
-      return notices === null ? denied() : response(JSON.stringify({notices}));
-    }
     const file = pathname==='/' && !token ? '/register' : pathname;
     if (!Object.hasOwn(assets,file)) return response('{}',404);
     const [type,body] = assets[file];
@@ -92,13 +44,6 @@ async function handle(request,env) {
     return response('{}',200,{'Set-Cookie':cookie+'='+result.session+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=5184000'});
   }
   if (!token) return denied();
-  if (pathname==='/push/preview') {
-    const {latest,since} = input;
-    if (typeof latest !== 'string' || !Number.isFinite(Date.parse(latest))) return response('{}',400);
-    const previous = typeof since === 'string' && since < latest && Number.isFinite(Date.parse(since)) ? since : '';
-    const notices = await inboxPreviews(env,token,latest,previous);
-    return notices === null ? denied() : response(JSON.stringify({notices}));
-  }
   if (pathname==='/api') {
     if (['pair','badge'].includes(input.name)) return response('{}',403);
     const result = await rpc(env,{name:input.name,args:input.args,token});
@@ -118,14 +63,7 @@ async function handle(request,env) {
     if (status.unauthorized) return denied();
     if (!status.value) return response(JSON.stringify({error:'未読数を取得できません。'}),502);
     const {unread,latest} = status.value;
-    if (pathname==='/push/check') {
-      // The foreground app has its own authenticated connection. Pass the
-      // preview through directly so a background cookie failure isn't fatal.
-      const since = input.since;
-      const changed = unread && typeof since === 'string' && (latest > since || unread > input.previousUnread);
-      const notices = changed ? await inboxPreviews(env,token,latest,since).catch(()=>[]) : [];
-      return response(JSON.stringify({unread,latest,notices:notices || []}));
-    }
+    if (pathname==='/push/check') return response(JSON.stringify({unread,latest}));
     if (pathname==='/push/test') {
       if (!device.subscription) return response(JSON.stringify({error:'通知の登録がありません。'}),409);
       if (Date.now()-(device.lastTest || 0)<15000) {
@@ -181,7 +119,7 @@ async function poll(env) {
       const value=result.value;
       if (!value || (device.last?.latest===value.latest && device.last.unread===value.unread)) continue;
       if (value.unread || device.last?.unread) {
-        const res=await sendPush(await vapid(store),device.subscription,{unread:value.unread,latest:value.latest,since:device.last?.latest,readUpdate:device.last?.latest===value.latest && value.unread < device.last.unread},env.CONTACT);
+        const res=await sendPush(await vapid(store),device.subscription,{unread:value.unread,latest:value.latest},env.CONTACT);
         if ([404,410].includes(res.status)) delete device.subscription;
         else if (!res.ok) continue;
       }
