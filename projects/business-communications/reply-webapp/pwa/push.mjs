@@ -7,7 +7,7 @@ function pushBase64(bytes) {
 }
 
 function pushDecode(value) {
-  if (typeof value !== 'string' || !/^[\w-]{1,88}$/.test(value)) throw new TypeError('Invalid push key');
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_+\/-]{1,88}={0,2}$/.test(value)) throw new TypeError('Invalid push key');
   const decoded = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from(decoded, char => char.charCodeAt(0));
 }
@@ -83,24 +83,39 @@ async function pushEncrypt(keys, content) {
   return pushJoin(header, new Uint8Array(encrypted));
 }
 
+export class PushDeliveryError extends Error {
+  constructor(message, cause) {
+    super(message, {cause});
+  }
+}
+
 export async function sendPush(vapid, subscription, payload, subject) {
   const url = pushEndpoint(subscription.endpoint);
   const content = pushEncoder.encode(JSON.stringify(payload));
   if (content.length > 3993) throw new RangeError('Push payload is too large');
 
-  const [authorization, body] = await Promise.all([
-    pushAuthorization(vapid, url.origin, subject),
-    pushEncrypt(subscription.keys, content),
-  ]);
-  return fetch(url, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      Authorization: authorization,
-      'Content-Encoding': 'aes128gcm',
-      'Content-Type': 'application/octet-stream',
-      TTL: '300',
-    },
-    body,
-  });
+  let authorization, body;
+  try {
+    [authorization, body] = await Promise.all([
+      pushAuthorization(vapid, url.origin, subject),
+      pushEncrypt(subscription.keys, content),
+    ]);
+  } catch (cause) {
+    throw new PushDeliveryError('通知の暗号化または署名に失敗しました（PUSH_CRYPTO）。', cause);
+  }
+  try {
+    return await fetch(url.href, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        Authorization: authorization,
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        TTL: '300',
+      },
+      body,
+    });
+  } catch (cause) {
+    throw new PushDeliveryError('通知サービスへの接続に失敗しました（PUSH_CONNECT）。', cause);
+  }
 }

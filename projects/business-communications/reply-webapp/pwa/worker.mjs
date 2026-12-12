@@ -1,4 +1,4 @@
-import {makeVapid, sendPush, pushEndpoint} from './push.mjs';
+import {makeVapid, sendPush, pushEndpoint, PushDeliveryError} from './push.mjs';
 import assets from './assets.mjs';
 
 const cookie = '__Host-reply';
@@ -54,7 +54,12 @@ async function handle(request,env) {
     const obj = await env.STATE.get(key);
     if (!obj) return denied();
     const device = await obj.json();
-    const status = await rpc(env,{name:'badge',token:device.monitor});
+    let status;
+    try {
+      status = await rpc(env,{name:'badge',token:device.monitor});
+    } catch {
+      return response(JSON.stringify({error:'返信サーバーから未読数を取得できません（INBOX_CONNECT）。'}),502);
+    }
     if (status.unauthorized) return denied();
     if (!status.value) return response(JSON.stringify({error:'未読数を取得できません。'}),502);
     const unread = status.value.unread;
@@ -66,7 +71,13 @@ async function handle(request,env) {
       device.lastTest = Date.now();
       const reserved = await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:obj.etag}});
       if (!reserved) return response(JSON.stringify({error:'設定を更新中です。再度お試しください。'}),409);
-      const sent = await sendPush(await vapid(env.STATE),device.subscription,{unread,test:true},env.CONTACT);
+      let sent;
+      try {
+        sent = await sendPush(await vapid(env.STATE),device.subscription,{unread,test:true},env.CONTACT);
+      } catch (error) {
+        const message = error instanceof PushDeliveryError ? error.message : '通知の送信準備に失敗しました（PUSH_PREPARE）。';
+        return response(JSON.stringify({error:message}),502);
+      }
       const errors = {
         401:'通知サービスが認証を拒否しました（401）。',
         403:'通知サービスが認証を拒否しました（403）。',
@@ -77,7 +88,7 @@ async function handle(request,env) {
         delete device.subscription;
         await env.STATE.put(key,JSON.stringify(device),{onlyIf:{etagMatches:reserved.etag}});
       }
-      if (!sent.ok) return response(JSON.stringify({error:errors[sent.status] || '通知サービスでエラーが発生しました（' + sent.status + '）。'}),[404,410].includes(sent.status) ? 410 : 502);
+      if (!sent.ok) return response(JSON.stringify({error:errors[sent.status] || '通知サービスでエラーが発生しました（HTTP ' + sent.status + '）。'}),[404,410].includes(sent.status) ? 410 : 502);
       return response(JSON.stringify({unread}));
     }
     pushEndpoint(input.endpoint);
