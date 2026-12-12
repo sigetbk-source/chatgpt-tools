@@ -1,3 +1,5 @@
+import { connect } from "cloudflare:sockets";
+
 const pushEncoder = new TextEncoder();
 const pushCurve = { namedCurve: 'P-256' };
 
@@ -89,6 +91,61 @@ export class PushDeliveryError extends Error {
   }
 }
 
+async function sendApplePush(url, headers, body) {
+  // Apple's Web Push endpoint accepts HTTP/1.1. Use its TLS socket directly.
+  const socket = connect({hostname: url.hostname, port: 443}, {secureTransport: 'on'});
+  void socket.closed.catch(() => {});
+  const request = [
+    'POST ' + url.pathname + url.search + ' HTTP/1.1',
+    'Host: ' + url.host,
+    'Connection: close',
+    'Content-Length: ' + body.length,
+    ...Object.entries(headers).map(([name, value]) => name + ': ' + value),
+    '', '',
+  ].join('\r\n');
+  let timeout;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Apple Web Push timed out')), 12000);
+    });
+    return await Promise.race([deadline, exchangeApplePush(socket, request, body)]);
+  } finally {
+    clearTimeout(timeout);
+    void socket.close().catch(() => {});
+  }
+}
+
+async function exchangeApplePush(socket, request, body) {
+  await socket.opened;
+  const writer = socket.writable.getWriter();
+  try {
+    await writer.write(pushJoin(pushEncoder.encode(request), body));
+  } finally {
+    writer.releaseLock();
+  }
+
+  const reader = socket.readable.getReader();
+  const decoder = new TextDecoder();
+  let header = '';
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) throw new Error('Apple Web Push closed without a response');
+      header += decoder.decode(value, {stream:true});
+      let end;
+      while ((end = header.indexOf('\r\n\r\n')) !== -1) {
+        const status = Number(/^HTTP\/1\.[01] ([1-5][0-9]{2})(?: |\r)/.exec(header)?.[1]);
+        if (!status) throw new Error('Invalid Apple Web Push response');
+        if (status >= 200) return new Response(null, {status});
+        header = header.slice(end + 4);
+      }
+      if (header.length > 16384) throw new Error('Apple Web Push response headers too large');
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function sendPush(vapid, subscription, payload, subject) {
   const url = pushEndpoint(subscription.endpoint);
   const content = pushEncoder.encode(JSON.stringify(payload));
@@ -103,18 +160,17 @@ export async function sendPush(vapid, subscription, payload, subject) {
   } catch (cause) {
     throw new PushDeliveryError('通知の暗号化または署名に失敗しました（PUSH_CRYPTO）。', cause);
   }
+  const headers = {
+    Authorization: authorization,
+    'Content-Encoding': 'aes128gcm',
+    'Content-Type': 'application/octet-stream',
+    TTL: '300',
+  };
   try {
-    return await fetch(url.href, {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        Authorization: authorization,
-        'Content-Encoding': 'aes128gcm',
-        'Content-Type': 'application/octet-stream',
-        TTL: '300',
-      },
-      body,
-    });
+    if (url.hostname === 'push.apple.com' || url.hostname.endsWith('.push.apple.com')) {
+      return await sendApplePush(url, headers, body);
+    }
+    return await fetch(url.href, {method:'POST', redirect:'error', headers, body});
   } catch (cause) {
     throw new PushDeliveryError('通知サービスへの接続に失敗しました（PUSH_CONNECT）。', cause);
   }
