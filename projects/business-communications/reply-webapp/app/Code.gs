@@ -1,4 +1,3 @@
-let pwaVerified_ = false;
 const REPLY_TAB = '返信履歴';
 const REPLY_PREVIOUS_COLUMNS = ['送信ID', '環境', '受信ID', '会話ID', '案件ID', '宛先表示名', '本文', '方法', '状態',
   '記録日時', '送信日時', 'LINE受付ID', 'HTTP', '操作者'];
@@ -10,9 +9,11 @@ const LINE_USER = /^U[0-9a-f]{32}$/i;
 const EVENT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function replyConfig_() {
+let pwaVerified_ = false;
+
+function replyConfig_(scheduled = false) {
   const p = PropertiesService.getScriptProperties().getProperties();
-  const who = (pwaVerified_ ? Session.getEffectiveUser() : Session.getActiveUser()).getEmail().toLowerCase();
+  const who = (scheduled || pwaVerified_ ? Session.getEffectiveUser() : Session.getActiveUser()).getEmail().toLowerCase();
   if (!who || who !== String(p.REPLY_OWNER_EMAIL || '').trim().toLowerCase() ||
       who !== Session.getEffectiveUser().getEmail().toLowerCase()) throw new Error('この画面を開く権限がありません。');
   const env = p.REPLY_ENV;
@@ -25,7 +26,8 @@ function replyConfig_() {
   return {env, who, test, ledger: p.REPLY_LEDGER_ID, tokens: p.REPLY_TOKEN_SHEET_ID,
     bot: p.REPLY_BOT_ID, basic: test ? p.REPLY_TEST_BASIC_ID : '@385tpkyr', recipient: p.REPLY_TEST_RECIPIENT,
     access: p.REPLY_CHANNEL_ACCESS_TOKEN, enabled: p.REPLY_SEND_ENABLED === 'yes',
-    limit: test ? 20 : 200, media: replyMediaSettings_(p), historyCsvId: p.REPLY_HISTORY_CSV_ID || ''};
+    limit: test ? 20 : 200, media: replyMediaSettings_(p), historyCsvId: p.REPLY_HISTORY_CSV_ID || '',
+    quotaAlerts: p.REPLY_QUOTA_ALERTS === 'yes'};
 }
 
 function doGet() {
@@ -383,16 +385,10 @@ function replyPushAllowed_(config, source) {
       throw new Error('グループの人数を確認できません。時間をおいて再度お試しください。');
     recipients = members.body.count;
   }
-  const quota = replyRequest_(config, 'message/quota');
-  const used = replyRequest_(config, 'message/quota/consumption');
-  const limit = quota.body.value, usage = used.body.totalUsage;
-  if (quota.code !== 200 || used.code !== 200 || !['limited', 'none'].includes(quota.body.type) ||
-      !Number.isSafeInteger(usage) || usage < 0 ||
-      (quota.body.type === 'limited' && (!Number.isSafeInteger(limit) || limit < 0))) {
-    throw new Error('LINEの今月の配信枠を確認できませんでした。');
-  }
-  const ceiling = quota.body.type === 'limited' ? Math.min(config.limit, limit) : config.limit;
-  return usage + recipients <= ceiling;
+  const quota = replyQuotaSnapshot_(config);
+  const allowed = quota.usage + recipients <= quota.ceiling;
+  replyCheckQuotaAlert_(config, quota, recipients);
+  return allowed;
 }
 
 function replyWrite_(config, row, number) {
@@ -453,6 +449,7 @@ function replySend_(config, row, number, source, token, messages) {
     } else {
       row[R['状態']] = response.code >= 500 ? '結果不明' :
         response.code === 429 && /monthly limit/i.test(response.body.message || '') ? '月間上限' : '送信失敗';
+      if (row[R['方法']] === 'Push' && row[R['状態']] === '月間上限') replyQuotaRejected_(config);
     }
   } catch (_) {
     row[R['状態']] = '結果不明';
