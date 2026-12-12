@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const app = ['Code.gs', 'ReplyMedia.gs', 'ReplyHistoryImport.gs'].map(file => fs.readFileSync(path.join(__dirname, 'app', file), 'utf8')).join('\n');
+const app = ['Code.gs', 'ReplyMedia.gs', 'ReplyHistoryImport.gs', 'ReplyQuotaAlerts.gs'].map(file => fs.readFileSync(path.join(__dirname, 'app', file), 'utf8')).join('\n');
 const capture = fs.readFileSync(path.join(__dirname, 'receiver/ReplyTokenCapture.gs'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, 'app/Index.html'), 'utf8');
 const person = 'U' + '1'.repeat(32);
@@ -21,9 +21,11 @@ const configured = {
 
 function fixture({token = true, usage = 0, replyCode = 200, replyError = '', uncertain = false,
     media = false, uploadCode = 201, archive = '', incomingFile = '', csv = '', missingLedger = false,
-    readCode = 200, readToken = 'lineReadToken'} = {}) {
-  const calls = [], saved = [], profileCache = new Map();
+    readCode = 200, readToken = 'lineReadToken', alerts = false, lineLimit = 200,
+    pushCode = 200, pushError = ''} = {}) {
+  const calls = [], saved = [], mail = [], profileCache = new Map();
   const props = {...configured};
+  if (alerts) props.REPLY_QUOTA_ALERTS = 'yes';
   if (media) Object.assign(props,{REPLY_MEDIA_URL:'https://media.example.invalid',REPLY_MEDIA_SECRET:'s'.repeat(32)});
   if (csv) props.REPLY_HISTORY_CSV_ID = 'history-csv';
   let active = email;
@@ -46,6 +48,8 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
       setProperty: (key, value) => { props[key] = value; }
     })},
     Session: {getActiveUser: () => ({getEmail: () => active}), getEffectiveUser: () => ({getEmail: () => email})},
+    MailApp: {sendEmail: (...args) => mail.push(args)},
+    console: {error: () => {}},
     SpreadsheetApp: {openById: id => id === 'ledger' ? book : {getSheetByName: () => sheet(credentials)}},
     DriveApp: {Access: {PRIVATE:'PRIVATE'}, getFileById: id => {
       if ((id === 'ledger' && missingLedger) || (id === 'history-csv' && !csv)) throw new Error('missing');
@@ -57,7 +61,7 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
         JSON.stringify({type:'message',webhookEventId:'event1',source:{userId:person},message:{quoteToken:'exampleQuoteToken',markAsReadToken:readToken}})})
       };
     }},
-    Utilities: {base64Decode: value => Buffer.from(value,'base64'), base64Encode: value => Buffer.from(value).toString('base64'),
+    Utilities: {formatDate: date => date.toISOString().slice(0, 7), base64Decode: value => Buffer.from(value,'base64'), base64Encode: value => Buffer.from(value).toString('base64'),
       computeDigest: (_,bytes) => require('node:crypto').createHash('sha256').update(bytes).digest(),
       DigestAlgorithm: {SHA_256:'SHA256'}, getUuid: () => '20000000-0000-4000-8000-000000000001',
       parseCsv: text => text.trim().split('\n').map(line => line.split(','))},
@@ -84,10 +88,10 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
       calls.push({endpoint, options});
       const responses = {
         'info': [200, {userId:bot,basicId:props.REPLY_ENV === 'production' ? '@385tpkyr' : '@test'}],
-        'message/quota': [200,{type:'limited',value:200}],
+        'message/quota': [200,{type:'limited',value:lineLimit}],
         'message/quota/consumption': [200,{totalUsage:usage}],
         'message/reply': [replyCode,{message:replyError}],
-        'message/push': [200,{}],
+        'message/push': [pushCode,{message:pushError}],
         'chat/markAsRead': [readCode,{}],
         ['profile/' + person]: [200,{userId:person,pictureUrl:'https://profile.line-scdn.net/ch/v2/p/example'}]
       };
@@ -100,8 +104,49 @@ function fixture({token = true, usage = 0, replyCode = 200, replyError = '', unc
   vm.runInContext(app, ctx);
   const header = vm.runInContext('REPLY_COLUMNS', ctx);
   const request = {id:operation, receipt:'event1', revision:'', text:'=文字列として保存', mode:'send'};
-  return {ctx, request, calls, saved, props, credentials, inbox, header, setActive: value => { active = value; }};
+  return {ctx, request, calls, saved, mail, props, credentials, inbox, header, setActive: value => { active = value; }};
 }
+
+test('配信枠通知は実効上限の80%から、接近・停止を各月1回だけ本人に送る', () => {
+  const near = fixture({token:false, alerts:true, usage:8, lineLimit:10});
+  near.ctx.monitorReplyQuota_();
+  assert.equal(near.ctx.submitReply(near.request).state,'API受付成功');
+  assert.equal(near.mail.length,1);
+  assert.equal(near.mail[0][0],email);
+  assert.match(near.mail[0][2],/使用 8 \/ 実効上限 10/);
+  const blocked = fixture({token:false, alerts:true, usage:11, lineLimit:10});
+  assert.equal(blocked.ctx.submitReply(blocked.request).state,'月間上限');
+  blocked.ctx.monitorReplyQuota_();
+  assert.equal(blocked.mail.length,1);
+  assert.match(blocked.mail[0][1],/送信停止/);
+  assert.equal(blocked.calls.some(call => call.endpoint === 'message/push'),false);
+  assert.equal(blocked.saved.length,0);
+});
+
+test('グループの枠不足、トークン失効後の枠不足、LINEの月間上限拒否を通知する', () => {
+  const group = groupFixture({alerts:true, usage:197});
+  assert.equal(group.ctx.submitReply(group.send).state,'月間上限');
+  assert.match(group.mail[0][2],/必要な通数 4 通/);
+  const fallback = fixture({alerts:true, usage:20, replyCode:400, replyError:'Invalid reply token'});
+  assert.equal(fallback.ctx.submitReply(fallback.request).state,'月間上限');
+  assert.equal(fallback.mail.length,1);
+  const api = fixture({token:false, alerts:true, pushCode:429, pushError:'You have reached your monthly limit.'});
+  assert.equal(api.ctx.submitReply(api.request).state,'月間上限');
+  assert.match(api.mail[0][2],/LINE APIが月間上限/);
+  const reply = fixture({alerts:true, usage:20});
+  assert.equal(reply.ctx.submitReply(reply.request).method,'Reply');
+  assert.equal(reply.mail.length,0);
+});
+
+test('メールエラーを送信判断に波及させず、保留中の通知を監視で再試行する', () => {
+  const {ctx,request,mail} = fixture({token:false,alerts:true,usage:20});
+  const sendEmail = ctx.MailApp.sendEmail;
+  ctx.MailApp.sendEmail = () => { throw new Error('mail temporarily unavailable'); };
+  assert.equal(ctx.submitReply(request).state,'月間上限');
+  ctx.MailApp.sendEmail = sendEmail;
+  ctx.monitorReplyQuota_();
+  assert.equal(mail.length,1);
+});
 
 const endpoints = calls => calls.map(call => call.endpoint);
 
