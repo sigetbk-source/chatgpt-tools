@@ -113,3 +113,41 @@ test('notification navigation waits for startup and preserves a declined draft s
   listener({data:{type:'open-receipt',id:'unsafe?'}});
   assert.equal(confirmed,1);
 });
+
+test('Mac upgrades a count-only banner to a persistent preview when the push fetch fails',async()=>{
+  const events={},active=[],shown=[];
+  const reg={getNotifications:async()=>[...active],showNotification:async(title,opts)=>{
+    const n={title,...opts,close(){active.splice(active.indexOf(n),1)}};
+    shown.push(n);active.push(n);
+  }};
+  const ctx={AbortSignal,navigator:{},fetch:async()=>{throw Error('offline')},
+    self:{addEventListener:(type,cb)=>events[type]=cb,registration:reg}};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/sw.js','utf8'),ctx);
+  const data={unread:3,latest:'2026-12-12T17:08:00.000Z'};
+  await events.push({data:{json:()=>data},waitUntil:p=>p});
+  assert.equal(shown[0].requireInteraction,true);
+  const local=()=>new Promise(resolve=>events.message({data:{...data,type:'mac-inbox',
+    notices:[{id:'abc',title:'送信者',body:'te-sutu'}]},waitUntil:resolve}));
+  await local();await local();
+  assert.equal(active.length,1);assert.equal(shown.length,2);
+  assert.equal(active[0].body,'te-sutu');assert.equal(active[0].title,'送信者');
+  assert.equal(active[0].requireInteraction,true);assert.ok(!active[0].silent);
+});
+test('desktop check and background preview both use the authenticated session', async()=>{
+  const src=fs.readFileSync(__dirname+'/worker.mjs','utf8').replace(/^import .*;$/gm,'').split('export default')[0];
+  const token='a'.repeat(72), latest='2026-12-12T17:08:00.000Z',since='2026-12-12T17:07:00.000Z';
+  const ctx={Response,URL,crypto:crypto.webcrypto,TextEncoder,fetch:async(_,opts)=>{
+    const req=JSON.parse(opts.body);
+    if(req.name==='badge'){assert.equal(req.token,'monitor');return Response.json({value:{unread:3,latest}})}
+    assert.equal(req.name,'getReplyInbox');assert.equal(req.token,token);
+    return Response.json({value:{conversations:[{id:'abc',label:'送信者',preview:'te-sutu',at:latest.slice(0,19)+'Z',unread:3}]}});
+  }};
+  vm.runInNewContext(src,ctx);
+  const headers={origin:'https://example.org',cookie:'__Host-reply='+token,'X-Reply-App':'1','X-Latest':latest,'X-Since':since};
+  for (const request of [new Request('https://example.org/push/preview',{headers}),
+    new Request('https://example.org/push/check',{method:'POST',headers,body:JSON.stringify({since,previousUnread:2})})]){
+    const res=await ctx.handle(request,{STATE:{get:async()=>Response.json({monitor:'monitor'})}});
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.deepEqual((await res.json()).notices,[{id:'abc',title:'送信者',body:'te-sutu'}]);
+  }
+});

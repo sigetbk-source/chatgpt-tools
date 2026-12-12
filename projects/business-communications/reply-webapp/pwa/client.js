@@ -48,7 +48,7 @@
   async function prepare() {
     button.disabled = true;
     try {
-      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
       pushManager = (await navigator.serviceWorker.ready).pushManager;
       if (!pushManager) throw new Error('この環境ではプッシュ通知を利用できません。');
       const {key} = await pushRequest('/push/key');
@@ -67,17 +67,25 @@
     if (polling || Notification.permission !== 'granted') return;
     polling = true;
     try {
-      const next = await pushRequest('/push/check', {});
+      const next = await pushRequest('/push/check', {since:lastInbox.latest,previousUnread:lastInbox.unread});
       await window.updateUnreadBadge(next.unread);
       if (next.unread && (next.latest > lastInbox.latest || next.unread > lastInbox.unread)) {
         const reg = await navigator.serviceWorker.ready;
         if (!reg.active) return;
-        reg.active.postMessage({type:'mac-inbox',unread:next.unread,latest:next.latest,since:lastInbox.latest});
+        const notices = next.notices || [];
+        if (!notices.length && typeof model !== 'undefined') {
+          for (const c of model.conversations || []) {
+            if (c.unread && c.at===next.latest && c.preview) notices.push({
+              id:c.id,title:c.label.replace(/^グループ · /,''),body:c.preview.slice(0,140)
+            });
+          }
+        }
+        reg.active.postMessage({type:'mac-inbox',unread:next.unread,latest:next.latest,since:lastInbox.latest,notices});
         report('新着の業務連絡があります。未読 ' + next.unread + ' 件');
       } else if (!next.unread && status.textContent.startsWith('新着の業務連絡')) {
         status.hidden = true;
       }
-      lastInbox = next;
+      lastInbox = {latest:next.latest,unread:next.unread};
     } catch (e) {
       if (e.status === 401) clearInterval(pollTimer);
     } finally { polling = false; }

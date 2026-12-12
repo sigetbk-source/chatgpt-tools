@@ -44,13 +44,13 @@ async function inboxPreviews(env,token,latest,since) {
   const result = await rpc(env,{name:'getReplyInbox',args:[''],token});
   if (result.unauthorized) return null;
   const rows = (result.value?.conversations || []).filter(c => c.unread > 0 &&
-    /^[A-Za-z0-9_-]{1,80}$/.test(c.id) && (c.at === latest || (since && c.at > since && c.at < latest)));
+    /^[A-Za-z0-9_-]{1,80}$/.test(c.id) && (Date.parse(c.at) === Date.parse(latest) || (since && Date.parse(c.at) > Date.parse(since) && Date.parse(c.at) < Date.parse(latest))));
   const notices = await Promise.all(rows.slice(0,5).map(async row => {
     const group = row.label.startsWith('グループ · ');
     let text = row.preview, sender = '';
     // A summary may show an outgoing reply. For earlier rows check against
     // the incoming event before including any text in the notification.
-    if (row.at !== latest) {
+    if (Date.parse(row.at) !== Date.parse(latest)) {
       const detail = await rpc(env,{name:'getReplyInbox',args:[row.id],token}).catch(()=>({}));
       const item = detail.value?.active?.timeline?.find(m=>m.direction==='in' && m.id===row.id);
       if (!item || item.at <= since || item.at > latest) return null;
@@ -72,6 +72,12 @@ async function handle(request,env) {
   const denied = () => response('{"unauthorized":true}',401,{'Set-Cookie':cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});
   if (request.method==='GET') {
     if (pathname==='/push/key' && token) return response(JSON.stringify({key:(await vapid(env.STATE)).key}));
+    if (pathname==='/push/preview' && token && request.headers.get('X-Reply-App')==='1') {
+      const latest=request.headers.get('X-Latest'), since=request.headers.get('X-Since');
+      if (!Number.isFinite(Date.parse(latest))) return response('{}',400);
+      const notices = await inboxPreviews(env,token,latest,Number.isFinite(Date.parse(since)) && since<latest ? since : '');
+      return notices === null ? denied() : response(JSON.stringify({notices}));
+    }
     const file = pathname==='/' && !token ? '/register' : pathname;
     if (!Object.hasOwn(assets,file)) return response('{}',404);
     const [type,body] = assets[file];
@@ -112,7 +118,14 @@ async function handle(request,env) {
     if (status.unauthorized) return denied();
     if (!status.value) return response(JSON.stringify({error:'未読数を取得できません。'}),502);
     const {unread,latest} = status.value;
-    if (pathname==='/push/check') return response(JSON.stringify({unread,latest}));
+    if (pathname==='/push/check') {
+      // The foreground app has its own authenticated connection. Pass the
+      // preview through directly so a background cookie failure isn't fatal.
+      const since = input.since;
+      const changed = unread && typeof since === 'string' && (latest > since || unread > input.previousUnread);
+      const notices = changed ? await inboxPreviews(env,token,latest,since).catch(()=>[]) : [];
+      return response(JSON.stringify({unread,latest,notices:notices || []}));
+    }
     if (pathname==='/push/test') {
       if (!device.subscription) return response(JSON.stringify({error:'通知の登録がありません。'}),409);
       if (Date.now()-(device.lastTest || 0)<15000) {
