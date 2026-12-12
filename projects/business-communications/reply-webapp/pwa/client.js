@@ -72,7 +72,7 @@
       if (next.unread && (next.latest > lastInbox.latest || next.unread > lastInbox.unread)) {
         const reg = await navigator.serviceWorker.ready;
         if (!reg.active) return;
-        reg.active.postMessage({type:'mac-inbox',unread:next.unread,latest:next.latest});
+        reg.active.postMessage({type:'mac-inbox',unread:next.unread,latest:next.latest,since:lastInbox.latest});
         report('新着の業務連絡があります。未読 ' + next.unread + ' 件');
       } else if (!next.unread && status.textContent.startsWith('新着の業務連絡')) {
         status.hidden = true;
@@ -152,5 +152,25 @@
       report(error.name === 'NotAllowedError' ? '通知が許可されていません。端末の通知設定を確認してください。' : error.message);
     } finally { button.disabled = false; }
   };
+  function openNotification(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return;
+    clearTimeout(openNotification.retry);
+    if (loading || locked || document.hidden) {
+      openNotification.retry = setTimeout(() => openNotification(id),250);
+      return;
+    }
+    selectReceipt(id,false,false,true);
+  }
+  navigator.serviceWorker.addEventListener('message',({data})=>{
+    if (data?.type === 'open-receipt') openNotification(data.id);
+  });
+  function followNotification() {
+    const link = /^#receipt=([A-Za-z0-9_-]{1,80})$/.exec(location.hash);
+    if (!link) return;
+    history.replaceState(null,'',location.pathname);
+    openNotification(link[1]);
+  }
+  window.addEventListener('hashchange',followNotification);
+  followNotification();
   void prepare();
 })();
